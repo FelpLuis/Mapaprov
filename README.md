@@ -17,6 +17,16 @@ Site 100% estático (HTML + JavaScript), sem banco de dados e sem build: basta s
 - Atalhos para **Google Maps, Street View e Google Earth** no ponto selecionado
 - **Plantas**: sobreponha uma imagem (PNG/JPG) e ajuste os 4 cantos às ruas; camadas de referência KML/KMZ/GeoJSON
 
+**Visual realista e fotos de rua — sem custo**
+- Botão **Realista**: satélite + prédios 3D + relevo com a câmera inclinada
+- Botão **Street View** (tecla `S`): clique numa rua ou elemento para ver a **foto real**
+  - com o token gratuito do **Mapillary**: a foto abre num painel dentro do mapa, e o mapa mostra a posição e a direção da câmera;
+    as ruas com fotos aparecem em verde
+  - sem token, ou onde o Mapillary não tem fotos: o **Google Street View** abre numa janela ao lado, reaproveitada
+    a cada clique (é o site normal do Google, sem chave e sem custo)
+- **Postes reais (Mapillary)**: importa os postes detectados automaticamente nas fotos de rua da área visível
+- Opcional, **pago**: Google Photorealistic 3D Tiles e Street View embutido, para quem tiver chave do Google Cloud com faturamento
+
 **Projeto de rede**
 - Elementos: **POP/OLT, CEO (caixa de emenda), CTO (caixa de atendimento), poste, reserva técnica, cliente/ONU** e marcador
 - **Lançamento de cabos** de poste em poste (backbone, distribuição e drop; 1 a 288 FO; aéreo ou subterrâneo), com encaixe automático em postes/caixas e criação de postes nos vértices
@@ -38,6 +48,29 @@ Site 100% estático (HTML + JavaScript), sem banco de dados e sem build: basta s
 > diretamente. Se algum tipo vier classificado errado, ajuste o nome das pastas no IXC ou troque o tipo no painel
 > de propriedades.
 
+## Chaves de API
+
+O mapa funciona sem nenhuma chave. As chaves só liberam extras:
+
+| Chave | Custo | Libera |
+|---|---|---|
+| **Mapillary** (recomendada) | grátis, sem cartão | fotos de rua dentro do mapa, ruas com foto em verde, postes detectados |
+| Google Maps Platform | exige cartão/faturamento | prédios 3D fotorrealistas e Street View embutido |
+
+**Mapillary**: crie uma conta em https://www.mapillary.com, abra https://www.mapillary.com/dashboard/developers,
+clique em *Register application* (nome “Fiber 3D”, marque a permissão de leitura) e copie o **Client Token** (começa com `MLY|`).
+
+Para a equipe toda usar as mesmas chaves, crie no servidor o arquivo `public/config.json` (ele fica fora do git):
+```bash
+sudo cp /opt/mapaprov/deploy/config.example.json /opt/mapaprov/public/config.json && sudo nano /opt/mapaprov/public/config.json
+```
+Deixe vazio (`""`) o que não for usar. Também é possível digitar as chaves em *Camadas → Chaves de API*
+(ficam só naquele navegador).
+
+> A cobertura e a data das fotos dependem de onde o Mapillary e o Google já fotografaram em Cubatão.
+> Qualquer pessoa pode contribuir com o Mapillary gravando as ruas com o app no celular — fotos novas da equipe
+> de campo passam a aparecer no mapa.
+
 ## Uso
 
 | Tecla | Ação |
@@ -47,6 +80,7 @@ Site 100% estático (HTML + JavaScript), sem banco de dados e sem build: basta s
 | `D` | Drop para cliente |
 | `P` `E` `C` `O` `R` `L` `M` | POP, CEO, CTO, Poste, Reserva, Cliente, Marcador |
 | `N` | Medir distância |
+| `S` | Street View no ponto clicado |
 | `Del` | Excluir seleção |
 | `Ctrl+Z` / `Ctrl+Y` | Desfazer / refazer |
 | Botão direito + arrastar | Girar e inclinar o 3D |
@@ -72,7 +106,16 @@ O projeto fica salvo **no navegador de quem está usando**. Para guardar ou comp
    O Caddy emite o certificado HTTPS sozinho (portas 80 e 443 precisam estar abertas).
    Se o servidor usar Nginx, use `deploy/nginx-mapa.noc.updown.com.br.conf`.
 
-4. **Atualizar** depois:
+4. **Após atualizar para a versão com modo realista**, recopie a configuração (o CSP mudou) e recarregue:
+   ```bash
+   sudo cp /opt/mapaprov/deploy/nginx-mapa.noc.updown.com.br.conf /etc/nginx/sites-available/mapa.noc.updown.com.br && sudo nginx -t && sudo systemctl reload nginx
+   ```
+   Se o HTTPS já estava ativo, reaplique o certificado existente no arquivo novo:
+   ```bash
+   sudo certbot --nginx -d mapa.noc.updown.com.br --redirect --reinstall
+   ```
+
+5. **Atualizar** depois:
    ```bash
    cd /opt/mapaprov && sudo git pull
    ```
@@ -93,4 +136,5 @@ e abra http://localhost:8080
 - Satélite: Esri World Imagery (Esri, Maxar, Earthstar Geographics)
 - Relevo: Mapzen/AWS Terrain Tiles
 - Limite municipal: IBGE — Malha Municipal
-- Bibliotecas incluídas em `public/vendor/`: MapLibre GL JS 5.6 (BSD-3), JSZip 3.10 (MIT/GPLv3)
+- Modo realista: Google Photorealistic 3D Tiles e Street View (© Google, exige chave); Mapillary (CC BY-SA)
+- Bibliotecas incluídas em `public/vendor/`: MapLibre GL JS 5.6 (BSD-3), deck.gl 9.1 (MIT), decodificador Draco (Apache-2.0), JSZip 3.10 (MIT/GPLv3)
