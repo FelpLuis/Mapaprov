@@ -61,9 +61,12 @@
   </aside>
 
   <div id="sv" hidden>
-    <div class="sv-head"><b>Foto da rua</b><span id="sv-title" class="muted"></span>
-      <button class="btn xs" id="sv-google" title="Abrir o Street View do Google numa janela ao lado (grátis)">Google Street View</button>
-      <button class="icon-btn sm" id="sv-close" title="Fechar"></button></div>
+    <div class="sv-head">
+      <span class="sv-badge"></span>
+      <div class="sv-info"><b>Foto da rua</b><span id="sv-title" class="muted"></span></div>
+      <button class="btn xs" id="sv-google" data-tip="Abrir no Google Street View (janela ao lado, grátis)">Google</button>
+      <button class="icon-btn sm" id="sv-layout"></button>
+      <button class="icon-btn sm" id="sv-close" data-tip="Fechar (Esc)"></button></div>
     <div id="sv-mly" hidden></div>
     <iframe id="sv-frame" title="Google Street View" referrerpolicy="no-referrer-when-downgrade" allowfullscreen loading="lazy" hidden></iframe>
   </div>

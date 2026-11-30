@@ -63,7 +63,7 @@ export function build3D(project, sel, s = 3, z = 0) {
       case 'cto': out.push(poly(rect(p, 0.8 * s, 0.5 * s), { ...P, base: 4.9, top: 5.9 })); break;
       case 'ceo': out.push(poly(circle(p, 0.4 * s, 14), { ...P, base: 5.9, top: 6.9 })); break;
       case 'reserva': out.push(poly(circle(p, 0.55 * s, 16), { ...P, base: 6.75, top: 7.05 })); break;
-      case 'pop': out.push(poly(rect(p, 9, 6), { ...P, base: 0, top: 4.2 })); break;
+      case 'pop': out.push(poly(rect(p, 6, 4.5), { ...P, base: 0, top: 3.2 })); break;
       case 'cliente':
         out.push(poly(circle(p, 0.08 * s, 6), { ...P, base: 0, top: 2.6 }));
         out.push(poly(rect(p, 0.7 * s, 0.7 * s), { ...P, base: 2.6, top: 3.2 }));

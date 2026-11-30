@@ -258,14 +258,24 @@ details summary { cursor: pointer; }
 /* ---------------- Street View / Mapillary ---------------- */
 #g-credits { position: fixed; left: calc(12px + var(--dock) + 10px); bottom: 58px; z-index: 21; background: rgba(255,255,255,.92); color: #3c4043; font-size: 11px; padding: 2px 8px; border-radius: 4px; max-width: 50%; }
 #g-credits b { font-family: Arial, sans-serif; font-size: 13px; color: #4285f4; }
-#sv { position: fixed; right: 12px; bottom: 40px; z-index: 28; width: min(560px, calc(100vw - 120px)); height: min(380px, 50vh); min-width: 280px; min-height: 200px; resize: both; overflow: hidden; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+#sv { position: fixed; right: 12px; bottom: 40px; z-index: 28; width: min(620px, calc(100vw - 120px)); height: min(420px, 55vh); min-width: 300px; min-height: 220px; resize: both; overflow: hidden; display: flex; flex-direction: column; background: #000; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 #sv[hidden] { display: none; }
-body.props-open #sv { right: 384px; }
-.sv-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--line); }
-.sv-head .muted { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+body.props-open:not(.sv-split) #sv { right: 384px; }
+.sv-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; background: var(--panel); border-bottom: 2px solid var(--brand-yellow); }
+.sv-badge { width: 12px; height: 12px; border-radius: 50%; background: var(--brand-yellow); box-shadow: 0 0 0 3px rgba(251, 188, 4, .25); flex: none; }
+.sv-info { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.sv-info b { font-size: 13px; }
+.sv-info .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 #sv iframe { flex: 1; border: 0; width: 100%; background: #000; }
 #sv iframe[hidden], #sv-mly[hidden] { display: none; }
 #sv-mly { flex: 1; position: relative; background: #000; }
+
+/* tela dividida: foto à direita, mapa à esquerda (como o Street View do Google) */
+body.sv-split #map { right: 50vw; }
+body.sv-split #sv { top: var(--top); right: 0; bottom: 26px; width: 50vw; height: auto; min-width: 0; border-radius: 0; resize: none; border: 0; border-left: 2px solid var(--brand-yellow); box-shadow: none; }
+body.sv-split #right { right: calc(50vw + 12px); }
+body.sv-split #banner { left: 25vw; max-width: calc(50vw - 120px); }
+body.sv-split #toast { left: 25vw; }
 
 /* ---------------- telas pequenas ---------------- */
 @media (max-width: 900px) {
@@ -276,5 +286,9 @@ body.props-open #sv { right: 384px; }
   body.props-open .maplibregl-ctrl-top-right { right: 0; }
   #banner { max-width: calc(100vw - 24px); }
   #status span:not(.save) { display: none; }
+  body.sv-split #map { right: 0; bottom: 50vh; }
+  body.sv-split #sv { top: auto; height: calc(50vh - 26px); width: 100vw; border-left: 0; border-top: 2px solid var(--brand-yellow); }
+  body.sv-split #right, body.sv-split #banner { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+#sv-mly:empty::after { content: "Carregando a foto…"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }

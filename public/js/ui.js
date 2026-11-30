@@ -106,6 +106,8 @@ const ICONS = {
   chevronRight: '<path d="M9 6l6 6-6 6"/>',
   target: '<circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  split: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  popout: '<rect x="3" y="9" width="12" height="11" rx="2"/><path d="M10 4h10v10M20 4l-8 8"/>',
   fusion: '<path d="M3 7h6c3 0 3 10 6 10h6M3 17h6c3 0 3-10 6-10h6"/>',
 };
 
