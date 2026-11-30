@@ -3,58 +3,74 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Fiber 3D · Cubatão</title>
+  <meta name="theme-color" content="#140058">
+  <title>Fiber 3D · UpDown</title>
+  <link rel="icon" href="brand/favicon-32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
   <link rel="stylesheet" href="vendor/mapillary.css">
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-  <div id="app">
-    <header id="top">
-      <div class="brand"><span class="logo">◆</span> Fiber 3D <small>Projetista FTTH · Cubatão/SP</small></div>
-      <div class="search">
-        <input id="search" type="search" placeholder="Buscar endereço, rua ou elemento em Cubatão…" autocomplete="off">
-        <div id="search-results"></div>
-      </div>
-      <div class="top-actions">
-        <button class="btn ghost" id="btn-undo" title="Desfazer (Ctrl+Z)">↶</button>
-        <button class="btn ghost" id="btn-redo" title="Refazer (Ctrl+Y)">↷</button>
-        <button class="btn ghost" id="btn-real" title="Visual realista: satélite + prédios 3D + relevo (grátis)">Realista</button>
-        <button class="btn ghost" id="btn-sv" title="Street View (S)">Street View</button>
-        <button class="btn ghost" id="btn-view" title="Alternar 2D / 3D">3D</button>
-      </div>
-    </header>
+  <div id="map"></div>
 
-    <aside id="left">
-      <nav class="tabs" id="tabs">
-        <button data-tab="tools" class="active">Ferramentas</button>
-        <button data-tab="layers">Camadas</button>
-        <button data-tab="project">Projeto</button>
-        <button data-tab="list">Lista</button>
-        <button data-tab="bom">Materiais</button>
-      </nav>
+  <header id="top">
+    <a class="brand" href="./" title="Fiber 3D · UpDown Internet">
+      <img src="brand/logo-updown.png" alt="UpDown Internet" width="132" height="36">
+      <span class="brand-tag">Fiber 3D</span>
+    </a>
+    <div class="search">
+      <span class="search-ico" id="search-ico"></span>
+      <input id="search" type="search" placeholder="Buscar endereço, rua, CTO, cabo…" autocomplete="off" spellcheck="false">
+      <div id="search-results" role="listbox"></div>
+    </div>
+    <div class="top-actions">
+      <div class="seg" role="group" aria-label="Visualização">
+        <button id="btn-mode-map" data-mode="map" title="Mapa de ruas">Mapa</button>
+        <button id="btn-mode-sat" data-mode="sat" title="Imagem de satélite">Satélite</button>
+        <button id="btn-real" data-mode="real" title="Satélite + prédios 3D + relevo">Realista</button>
+      </div>
+      <button class="icon-btn" id="btn-view" title="Alternar 2D / 3D">3D</button>
+      <button class="icon-btn" id="btn-sv" title="Foto da rua / Street View (S)"></button>
+      <span class="divider"></span>
+      <button class="icon-btn" id="btn-undo" title="Desfazer (Ctrl+Z)"></button>
+      <button class="icon-btn" id="btn-redo" title="Refazer (Ctrl+Y)"></button>
+    </div>
+  </header>
+
+  <nav id="dock" aria-label="Ferramentas"></nav>
+
+  <aside id="drawer" class="open" aria-label="Painel">
+    <nav class="rail" id="tabs"></nav>
+    <div class="drawer-body">
+      <div class="drawer-head"><h2 id="drawer-title"></h2>
+        <button class="icon-btn sm" id="drawer-close" title="Recolher painel"></button></div>
       <div class="tab-body" id="tab-body"></div>
-    </aside>
+    </div>
+  </aside>
 
-    <main id="map-wrap">
-      <div id="map"></div>
-      <div id="banner" hidden></div>
-      <div id="status"></div>
-      <div id="g-credits" hidden></div>
-      <div id="sv" hidden>
-        <div class="sv-head"><b>Foto da rua</b><span id="sv-title" class="muted"></span>
-          <button class="btn xs" id="sv-google" title="Abrir o Street View do Google numa janela ao lado (grátis)">Google Street View</button>
-          <button class="btn xs" id="sv-close" title="Fechar">✕</button></div>
-        <div id="sv-mly" hidden></div>
-        <iframe id="sv-frame" title="Google Street View" referrerpolicy="no-referrer-when-downgrade" allowfullscreen loading="lazy"></iframe>
-      </div>
-    </main>
+  <div id="banner" hidden></div>
 
-    <aside id="right" hidden>
-      <div class="panel-head"><h3 id="props-title">Propriedades</h3><button class="btn ghost" id="props-close" title="Fechar">✕</button></div>
-      <div id="props"></div>
-    </aside>
+  <aside id="right" hidden>
+    <div class="panel-head">
+      <span class="kind-dot" id="props-dot"></span>
+      <h3 id="props-title">Propriedades</h3>
+      <button class="icon-btn sm" id="props-close" title="Fechar (Esc)"></button>
+    </div>
+    <div id="props"></div>
+  </aside>
+
+  <div id="sv" hidden>
+    <div class="sv-head"><b>Foto da rua</b><span id="sv-title" class="muted"></span>
+      <button class="btn xs" id="sv-google" title="Abrir o Street View do Google numa janela ao lado (grátis)">Google Street View</button>
+      <button class="icon-btn sm" id="sv-close" title="Fechar"></button></div>
+    <div id="sv-mly" hidden></div>
+    <iframe id="sv-frame" title="Google Street View" referrerpolicy="no-referrer-when-downgrade" allowfullscreen loading="lazy" hidden></iframe>
   </div>
+
+  <div id="g-credits" hidden></div>
+  <footer id="status"></footer>
+  <div id="loading"><img src="brand/logo-updown.png" alt="" width="176" height="48"><div class="bar"></div></div>
 
   <script src="vendor/maplibre-gl-csp.js"></script>
   <script src="vendor/jszip.min.js"></script>
