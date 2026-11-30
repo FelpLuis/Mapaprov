@@ -27,6 +27,14 @@ Site 100% estático (HTML + JavaScript), sem banco de dados e sem build: basta s
 - **Postes reais (Mapillary)**: importa os postes detectados automaticamente nas fotos de rua da área visível
 - Opcional, **pago**: Google Photorealistic 3D Tiles e Street View embutido, para quem tiver chave do Google Cloud com faturamento
 
+**3D montado a partir das fotos (fotogrametria)**
+- *Camadas → Montar 3D da área visível* (ou *Montar 3D aqui* no painel da foto): une as reconstruções 3D
+  que o Mapillary calcula a partir das fotos de rua e desenha a nuvem de pontos colorida (fachadas, postes, rua)
+  no mapa, junto com a rede. Botão *3D* no painel da foto mostra a reconstrução dentro do visualizador.
+- É uma nuvem de pontos, não uma maquete com textura. Para um 3D fotorrealista de verdade, faça um voo de drone
+  e processe no WebODM (veja *Modelos 3D próprios*).
+- Fotos do Google Street View não podem ser baixadas nem unidas (proibido pelos termos do Google).
+
 **Projeto de rede**
 - Elementos: **POP/OLT, CEO (caixa de emenda), CTO (caixa de atendimento), poste, reserva técnica, cliente/ONU** e marcador
 - **Lançamento de cabos** de poste em poste (backbone, distribuição e drop; 1 a 288 FO; aéreo ou subterrâneo), com encaixe automático em postes/caixas e criação de postes nos vértices
@@ -70,6 +78,22 @@ Deixe vazio (`""`) o que não for usar. Também é possível digitar as chaves e
 > A cobertura e a data das fotos dependem de onde o Mapillary e o Google já fotografaram em Cubatão.
 > Qualquer pessoa pode contribuir com o Mapillary gravando as ruas com o app no celular — fotos novas da equipe
 > de campo passam a aparecer no mapa.
+
+## Modelos 3D próprios (drone + WebODM, gratuito)
+
+O jeito de ter Cubatão em 3D fotorrealista sem pagar API é um levantamento com drone:
+
+1. Voe a área com um drone (missão em grade, fotos com ~75% de sobreposição, câmera a 45° para as fachadas).
+2. Processe as fotos no **WebODM** (gratuito: https://github.com/OpenDroneMap/WebODM) com a opção **3d-tiles** ligada.
+3. Copie a pasta `3d_tiles` gerada para o servidor:
+   ```bash
+   sudo mkdir -p /opt/mapaprov/public/modelos && sudo cp -r 3d_tiles /opt/mapaprov/public/modelos/centro
+   ```
+4. No mapa, em *Camadas → Modelos 3D próprios*, adicione `modelos/centro/tileset.json`.
+   Para a equipe toda ver, coloque no `config.json`:
+   `"models": [{ "name": "Centro", "url": "modelos/centro/tileset.json" }]`
+
+A pasta `public/modelos/` fica fora do git.
 
 ## Uso
 
