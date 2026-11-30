@@ -69,8 +69,23 @@ export async function showStreetPhoto(container, token, lngLat, onMove) {
 
 export function resizeStreetPhoto() { viewer?.resize(); }
 
+// mostra, dentro do visualizador, a reconstrução 3D (pontos + posições das câmeras) feita a partir das fotos
+let spatialOn = false;
+export function toggleSpatial() {
+  if (!viewer) return false;
+  spatialOn = !spatialOn;
+  if (spatialOn) {
+    viewer.activateComponent('spatial');
+    try { viewer.getComponent('spatial').configure({ pointSize: 0.25, cameraSize: 0.5, pointsVisible: true, cellsVisible: false }); } catch { /* versão sem essas opções */ }
+  } else {
+    viewer.deactivateComponent('spatial');
+  }
+  return spatialOn;
+}
+
 export function closeStreetPhoto() {
   if (!viewer) return;
   viewer.remove();
   viewer = null;
+  spatialOn = false;
 }

@@ -8,7 +8,9 @@ import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from '.
 import { openSplice } from './splice.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
-import { showStreetPhoto, closeStreetPhoto, resizeStreetPhoto } from './streetphotos.js';
+import { showStreetPhoto, closeStreetPhoto, resizeStreetPhoto, toggleSpatial } from './streetphotos.js';
+import { ensureDeck, replaceDeckLayers, tileLoadOptions } from './deckhost.js';
+import { loadPhotoClouds, cloudLayers } from './photo3d.js';
 
 /* global maplibregl */
 maplibregl.setWorkerUrl(new URL('../vendor/maplibre-gl-csp-worker.js', import.meta.url).href);
@@ -22,7 +24,7 @@ const firstRun = !readPrefs(PREFS_KEY) && !oldPrefs;
 const prefs = Object.assign({
   baseMode: 'map', drawerOpen: false, drawerTab: 'layers',
   satellite: false, terrain: false, exaggeration: 1, buildings: true, boundary: true, labels: true, scale3d: 3,
-  google3d: false, googleZ: 0, googleKey: '', mapillaryToken: '', mlyCoverage: true,
+  photo3dSize: 3, photo3dVisible: true, models: [], google3d: false, googleZ: 0, googleKey: '', mapillaryToken: '', mlyCoverage: true,
   hiddenKinds: [], hiddenCables: [], autoPoles: true, cableTipo: 'distribuicao', cableFibras: 12, cableLanc: 'aereo', view: null,
 }, readPrefs(PREFS_KEY) || migrated || {});
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } };
@@ -180,6 +182,7 @@ map.on('load', () => {
   updateStatus();
   if (!state.basemapOk) toast('Mapa base vetorial indisponível — usando imagem de satélite.', 'warn', 6000);
   if (prefs.google3d) applyGoogleMode();
+  if (allModels().length) drawModels().catch((err) => toast(`Modelos 3D: ${err.message}`, 'error'));
   hideLoading();
 });
 
@@ -292,11 +295,20 @@ function setSvVisible(on) {
 }
 function closeStreetView() {
   setSvVisible(false);
+  svSpatialBtn.classList.remove('active');
   svFrame.src = 'about:blank';
   closeStreetPhoto();
   map.getSource('sv')?.setData(EMPTY);
 }
 document.getElementById('sv-close').onclick = closeStreetView;
+const svSpatialBtn = document.getElementById('sv-3d');
+svSpatialBtn.onclick = () => { const on = toggleSpatial(); svSpatialBtn.classList.toggle('active', on); };
+document.getElementById('sv-build').onclick = () => {
+  if (!svLast) return;
+  const [lng, lat] = svLast, d = 0.0035;
+  buildPhoto3D([lng - d, lat - d, lng + d, lat + d]);
+  toast('Montando o 3D das fotos em volta deste ponto…');
+};
 svLayoutBtn.onclick = () => { prefs.svLayout = (prefs.svLayout || 'split') === 'split' ? 'float' : 'split'; savePrefs(); setSvVisible(true); };
 svGoogleBtn.onclick = () => { if (svLast) googlePopup(svLast); };
 new ResizeObserver(() => resizeStreetPhoto()).observe(sv);
@@ -388,6 +400,67 @@ function setMlyCoverage(on) {
   prefs.mlyCoverage = on; savePrefs();
   if (on && mapillaryToken()) addMapillaryCoverage();
   syncCoverage();
+}
+
+/* ---------------------------------------------------- 3D montado a partir das fotos ---------------------------------------------------- */
+const photo3d = { clouds: [], points: 0, photos: 0, busy: false, status: '' };
+
+function drawPhoto3D() {
+  if (!photo3d.clouds.length || !prefs.photo3dVisible) { replaceDeckLayers('photo3d-', []); return; }
+  ensureDeck(map).then((deck) => {
+    replaceDeckLayers('photo3d-', cloudLayers(deck, photo3d.clouds, { pointSize: Number(prefs.photo3dSize) || 3, beforeId: 'cable-casing' }));
+  });
+}
+
+async function buildPhoto3D(bounds) {
+  const tok = mapillaryToken();
+  if (!tok) { toast('Cadastre o token gratuito do Mapillary em Camadas → Chaves de API.', 'warn'); return; }
+  if (photo3d.busy) return;
+  if (!bounds) {
+    if (map.getZoom() < 15.5) { toast('Aproxime o mapa (zoom 15,5 ou mais) para montar o 3D de uma área.', 'warn'); return; }
+    const b = map.getBounds();
+    bounds = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  }
+  photo3d.busy = true;
+  const setStatus = (t) => { photo3d.status = t; const el = document.getElementById('photo3d-status'); if (el) el.textContent = t; };
+  setStatus('Procurando fotos…');
+  try {
+    const r = await loadPhotoClouds(tok, bounds, {
+      onProgress: (p) => setStatus(p.stage === 'fotos' ? `${p.photos} fotos encontradas…` : `Unindo reconstruções ${p.done}/${p.total}…`),
+    });
+    photo3d.clouds = r.clouds; photo3d.points = r.points; photo3d.photos = r.photos;
+    prefs.photo3dVisible = true; savePrefs();
+    drawPhoto3D();
+    if (prefs.terrain) toast('Dica: desligue o relevo (modo Satélite) para o 3D das fotos ficar alinhado ao chão.', 'info', 6000);
+    setStatus(r.points ? `${r.points.toLocaleString('pt-BR')} pontos 3D de ${r.photos.toLocaleString('pt-BR')} fotos` : 'Nenhuma reconstrução 3D disponível nesta área.');
+    if (r.points && map.getPitch() < 45) map.easeTo({ pitch: 60, duration: 800 });
+    if (!r.points) toast('O Mapillary ainda não tem reconstrução 3D nesta área. Fotografar as ruas com o app do Mapillary cria novas.', 'warn', 8000);
+  } catch (err) {
+    setStatus(`Falha: ${err.message}`);
+    toast(`3D das fotos: ${err.message}`, 'error', 7000);
+  } finally {
+    photo3d.busy = false;
+    if (state.tab === 'layers') renderTabSoon();
+  }
+}
+
+function clearPhoto3D() {
+  photo3d.clouds = []; photo3d.points = 0; photo3d.photos = 0; photo3d.status = '';
+  drawPhoto3D();
+  if (state.tab === 'layers') renderTabSoon();
+}
+
+// modelos 3D próprios (ex.: levantamento com drone processado no WebODM, exportado como 3D Tiles)
+function allModels() { return [...(siteConfig.models || []).map((m) => ({ ...m, shared: true })), ...(prefs.models || [])]; }
+async function drawModels() {
+  const list = allModels();
+  const visible = list.filter((m) => !(prefs.hiddenModels || []).includes(m.url));
+  if (!visible.length) { replaceDeckLayers('model-', []); return; }
+  const deck = await ensureDeck(map);
+  replaceDeckLayers('model-', visible.map((m, i) => new deck.Tile3DLayer({
+    id: `model-${i}-${m.url}`, data: new URL(m.url, location.href).href, beforeId: 'cable-casing', loadOptions: tileLoadOptions(),
+    onTileError: (_t, url, msg) => toast(`Modelo 3D "${m.name}": ${msg || url}`, 'error', 7000),
+  })));
 }
 
 /* ------------------------------------------------------------ modos de base ------------------------------------------------------------ */
@@ -1141,6 +1214,32 @@ function layersTab() {
     h('h4', null, 'Fotos de rua (grátis)'),
     check('Ruas com fotos do Mapillary (verde)', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em "Chaves de API".', 'warn'); setMlyCoverage(v2); }, '#05cb63'),
     h('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '12.5px' } }, 'Tecla S e clique numa rua para ver a foto real.'),
+    h('h4', null, '3D montado com as fotos'),
+    h('div', { class: 'hint' },
+      h('p', null, 'Une as reconstruções 3D (fotogrametria) que o Mapillary calcula a partir das fotos de rua e desenha a nuvem de pontos colorida no mapa, junto com a rede.'),
+      h('button', { class: 'btn primary block', disabled: photo3d.busy, onclick: () => buildPhoto3D() }, icon('cube', 17), photo3d.busy ? 'Montando…' : 'Montar 3D da área visível'),
+      h('p', { id: 'photo3d-status', class: 'muted', style: { marginTop: '8px' } }, photo3d.status || ''),
+      photo3d.clouds.length ? h('div', null,
+        check('Mostrar o 3D das fotos', prefs.photo3dVisible, (v2) => { prefs.photo3dVisible = v2; savePrefs(); drawPhoto3D(); }),
+        field('Tamanho dos pontos', h('input', { type: 'range', min: 1, max: 8, step: 0.5, value: prefs.photo3dSize, oninput: (e) => { prefs.photo3dSize = Number(e.target.value); savePrefs(); drawPhoto3D(); } })),
+        h('button', { class: 'btn xs', onclick: clearPhoto3D }, 'Limpar')) : null),
+    h('h4', null, 'Modelos 3D próprios (drone)'),
+    ...allModels().map((m) => h('div', { class: 'row' },
+      check(h('span', { style: { flex: 1 } }, m.name), !(prefs.hiddenModels || []).includes(m.url), (on) => {
+        const hs = new Set(prefs.hiddenModels || []); on ? hs.delete(m.url) : hs.add(m.url); prefs.hiddenModels = [...hs]; savePrefs(); drawModels();
+      }, '#9b00ff'),
+      m.shared ? h('small', { class: 'muted' }, 'servidor') : h('button', { class: 'btn xs', title: 'Remover', onclick: () => { prefs.models = prefs.models.filter((x) => x.url !== m.url); savePrefs(); drawModels(); renderTab(); } }, '✕'))),
+    (() => {
+      const url = h('input', { type: 'text', placeholder: 'modelos/centro/tileset.json' });
+      return h('div', null,
+        field('Endereço do tileset (3D Tiles do WebODM)', url, 'Coloque a pasta exportada em /opt/mapaprov/public/modelos/ no servidor.'),
+        h('button', { class: 'btn xs', onclick: () => {
+          const u = url.value.trim();
+          if (!u) return;
+          prefs.models = [...(prefs.models || []), { name: u.split('/').slice(-2, -1)[0] || u, url: u }];
+          savePrefs(); drawModels(); renderTab();
+        } }, '+ Adicionar modelo'));
+    })(),
     h('h4', null, 'Dados da cidade'),
     h('div', { class: 'btn-grid' },
       h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes (Mapillary)'),
