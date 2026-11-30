@@ -133,18 +133,32 @@ map.on('load', () => {
   // objetos 3D só de perto (de longe bastam linhas e pontos: bem mais leve)
   map.addLayer({ id: 'net3d', type: 'fill-extrusion', source: 'net3d', minzoom: 15.5,
     paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-opacity': 0.96 } });
+  addMarkerImages();
+  // postes = pontos discretos; demais elementos = pino com a sigla (base do pino no ponto exato)
   map.addLayer({ id: 'points', type: 'circle', source: 'points',
     paint: {
-      'circle-color': ['get', 'color'],
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'poste', 1.5, 'cliente', 2, 3], 18, ['match', ['get', 'kind'], 'poste', 5, 'cliente', 5, 'pop', 10, 8]],
+      'circle-color': ['case', ['==', ['get', 'kind'], 'poste'], '#cbd5e1', ['get', 'color']],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, ['match', ['get', 'kind'], 'poste', 1.4, 2], 18, ['match', ['get', 'kind'], 'poste', 4.5, 3]],
       'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', '#140058'],
       'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 3, 1.2],
       'circle-pitch-alignment': 'map',
     } });
+  map.addLayer({ id: 'markers', type: 'symbol', source: 'points', filter: ['!=', ['get', 'kind'], 'poste'],
+    layout: {
+      'icon-image': ['case', ['==', ['get', 'sel'], 1], ['concat', 'mk-', ['get', 'kind'], '-sel'], ['concat', 'mk-', ['get', 'kind']]],
+      'icon-anchor': 'bottom',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'cliente', 0.4, 0.55], 16, ['match', ['get', 'kind'], 'cliente', 0.6, 0.8], 19, ['match', ['get', 'kind'], 'cliente', 0.8, 1]],
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'symbol-sort-key': ['case', ['==', ['get', 'sel'], 1], 2, ['==', ['get', 'kind'], 'cliente'], 0, 1],
+      'symbol-z-order': 'source',
+      'icon-pitch-alignment': 'viewport',
+      'icon-rotation-alignment': 'viewport',
+    } });
   if (state.hasGlyphs) {
     map.addLayer({ id: 'point-labels', type: 'symbol', source: 'points', minzoom: 16, filter: ['!=', ['get', 'kind'], 'poste'],
-      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top', 'text-optional': true },
-      paint: { 'text-color': '#f8fafc', 'text-halo-color': '#140058', 'text-halo-width': 1.6 } });
+      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': [0, 0.7], 'text-anchor': 'top', 'text-optional': true, 'text-padding': 4 },
+      paint: { 'text-color': '#ffffff', 'text-halo-color': '#140058', 'text-halo-width': 2 } });
     map.addLayer({ id: 'cable-labels', type: 'symbol', source: 'cables', minzoom: 17,
       layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
       paint: { 'text-color': '#fde68a', 'text-halo-color': '#140058', 'text-halo-width': 1.4 } });
@@ -153,8 +167,9 @@ map.on('load', () => {
   map.addLayer({ id: 'draft-pt', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#00ceff', 'circle-radius': 4, 'circle-stroke-color': '#140058', 'circle-stroke-width': 1 } });
   if (mapillaryToken()) addMapillaryCoverage();
   map.addSource('sv', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'sv-dir', type: 'line', source: 'sv', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#facc15', 'line-width': 4 } });
-  map.addLayer({ id: 'sv', type: 'circle', source: 'sv', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#facc15', 'circle-radius': 8, 'circle-stroke-color': '#140058', 'circle-stroke-width': 3, 'circle-pitch-alignment': 'map' } });
+  map.addLayer({ id: 'sv-fov', type: 'fill', source: 'sv', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#fbbc04', 'fill-opacity': 0.35 } });
+  map.addLayer({ id: 'sv-fov-line', type: 'line', source: 'sv', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'line-color': '#fbbc04', 'line-width': 1.5 } });
+  map.addLayer({ id: 'sv', type: 'circle', source: 'sv', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#fbbc04', 'circle-radius': 9, 'circle-stroke-color': '#140058', 'circle-stroke-width': 3, 'circle-pitch-alignment': 'map' } });
   map.addLayer({ id: 'handles', type: 'circle', source: 'handles', paint: { 'circle-color': '#fff', 'circle-radius': 6, 'circle-stroke-color': '#9b00ff', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'map' } });
 
   applyBuildings();
@@ -215,6 +230,45 @@ async function applyGoogleMode() {
   refreshMap();
 }
 
+/* ------------------------------------------------------------- marcadores ------------------------------------------------------------- */
+const MARK = { pop: 'POP', ceo: 'CEO', cto: 'CTO', reserva: 'RT', cliente: 'house', marcador: 'dot' };
+function markerImage(color, label, selected) {
+  const r = 2, W = 36 * r, H = 46 * r, cx = W / 2, cy = 16 * r, R = 13 * r;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(4, 0, 30, .35)';
+  g.beginPath(); g.ellipse(cx, H - 3 * r, 6 * r, 2.2 * r, 0, 0, Math.PI * 2); g.fill();
+  g.beginPath();
+  g.moveTo(cx, H - 3.5 * r);
+  g.bezierCurveTo(cx - 3 * r, H - 12 * r, cx - R, cy + 8 * r, cx - R, cy);
+  g.arc(cx, cy, R, Math.PI, 0);
+  g.bezierCurveTo(cx + R, cy + 8 * r, cx + 3 * r, H - 12 * r, cx, H - 3.5 * r);
+  g.closePath();
+  g.fillStyle = color; g.fill();
+  g.lineWidth = (selected ? 3.2 : 2) * r; g.strokeStyle = selected ? '#00ceff' : '#ffffff'; g.stroke();
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#ffffff';
+  if (label === 'house') {
+    g.lineWidth = 2 * r; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(cx - 6 * r, cy); g.lineTo(cx, cy - 6 * r); g.lineTo(cx + 6 * r, cy); g.stroke();
+    g.fillRect(cx - 4.2 * r, cy - 0.5 * r, 8.4 * r, 6.5 * r);
+  } else if (label === 'dot') {
+    g.beginPath(); g.arc(cx, cy, 4.5 * r, 0, Math.PI * 2); g.fill();
+  } else {
+    g.font = `800 ${(label.length > 2 ? 9 : 11) * r}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(label, cx, cy + 0.5 * r);
+  }
+  return { width: W, height: H, data: new Uint8Array(g.getImageData(0, 0, W, H).data.buffer) };
+}
+function addMarkerImages() {
+  for (const [k, label] of Object.entries(MARK)) {
+    const color = KINDS[k].color;
+    if (!map.hasImage(`mk-${k}`)) map.addImage(`mk-${k}`, markerImage(color, label, false), { pixelRatio: 2 });
+    if (!map.hasImage(`mk-${k}-sel`)) map.addImage(`mk-${k}-sel`, markerImage(color, label, true), { pixelRatio: 2 });
+  }
+}
+
 /* --------------------------------------------------------- fotos de rua ----------------------------------------------------------- */
 // Ordem: Google Street View embutido (se houver chave) → Mapillary embutido (gratuito) → Street View do Google numa janela ao lado (gratuito)
 
@@ -225,12 +279,25 @@ const svTitle = document.getElementById('sv-title');
 const svGoogleBtn = document.getElementById('sv-google');
 let svLast = null;
 
-document.getElementById('sv-close').onclick = () => {
-  sv.hidden = true;
+const svLayoutBtn = document.getElementById('sv-layout');
+function setSvVisible(on) {
+  const wasOpen = !sv.hidden;
+  sv.hidden = !on;
+  document.body.classList.toggle('sv-open', on);
+  document.body.classList.toggle('sv-split', on && (prefs.svLayout || 'split') === 'split');
+  clear(svLayoutBtn, icon((prefs.svLayout || 'split') === 'split' ? 'popout' : 'split', 17));
+  svLayoutBtn.dataset.tip = (prefs.svLayout || 'split') === 'split' ? 'Janela flutuante' : 'Dividir a tela';
+  if (on !== wasOpen || on) requestAnimationFrame(() => { map.resize(); resizeStreetPhoto(); });
+  syncCoverage();
+}
+function closeStreetView() {
+  setSvVisible(false);
   svFrame.src = 'about:blank';
   closeStreetPhoto();
   map.getSource('sv')?.setData(EMPTY);
-};
+}
+document.getElementById('sv-close').onclick = closeStreetView;
+svLayoutBtn.onclick = () => { prefs.svLayout = (prefs.svLayout || 'split') === 'split' ? 'float' : 'split'; savePrefs(); setSvVisible(true); };
 svGoogleBtn.onclick = () => { if (svLast) googlePopup(svLast); };
 new ResizeObserver(() => resizeStreetPhoto()).observe(sv);
 
@@ -242,14 +309,26 @@ function googlePopup(lngLat, heading = (map.getBearing() + 360) % 360) {
   if (!w) toast('O navegador bloqueou a janela do Street View. Permita pop-ups para este site.', 'warn', 7000);
 }
 
-function svMarker(lngLat, bearing) {
-  const f = [{ type: 'Feature', geometry: { type: 'Point', coordinates: lngLat }, properties: {} }];
+// ponto da câmera + cone mostrando para onde a foto está olhando
+function svMarker(lngLat, bearing, follow = false) {
+  const f = [];
   if (bearing != null) {
-    const r = (bearing * Math.PI) / 180;
-    const end = [lngLat[0] + (Math.sin(r) * 18) / (111320 * Math.cos((lngLat[1] * Math.PI) / 180)), lngLat[1] + (Math.cos(r) * 18) / 110540];
-    f.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [lngLat, end] }, properties: {} });
+    const R = 28, fov = 70, pts = [lngLat];
+    for (let a = -fov / 2; a <= fov / 2; a += 7) {
+      const r = ((bearing + a) * Math.PI) / 180;
+      pts.push([lngLat[0] + (Math.sin(r) * R) / (111320 * Math.cos((lngLat[1] * Math.PI) / 180)), lngLat[1] + (Math.cos(r) * R) / 110540]);
+    }
+    pts.push(lngLat);
+    f.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [pts] }, properties: {} });
   }
+  f.push({ type: 'Feature', geometry: { type: 'Point', coordinates: lngLat }, properties: {} });
   map.getSource('sv')?.setData({ type: 'FeatureCollection', features: f });
+  if (follow) {
+    // mantém a câmera dentro da área central do mapa (como o "bonequinho" do Google)
+    const p = map.project(lngLat), c = map.getCanvas();
+    const W = c.clientWidth, H = c.clientHeight;
+    if (p.x < W * 0.2 || p.x > W * 0.8 || p.y < H * 0.2 || p.y > H * 0.8) map.easeTo({ center: lngLat, duration: 500 });
+  }
 }
 
 async function openStreetView(lngLat, label) {
@@ -259,22 +338,23 @@ async function openStreetView(lngLat, label) {
   if (googleKey()) {
     svMly.hidden = true; svFrame.hidden = false;
     svFrame.src = SOURCES.streetView(googleKey(), lat, lng, (map.getBearing() + 360) % 360);
-    sv.hidden = false;
-    svMarker(lngLat);
+    setSvVisible(true);
+    svMarker(lngLat, (map.getBearing() + 360) % 360, true);
     return;
   }
   if (mapillaryToken()) {
-    svFrame.hidden = true; svMly.hidden = false; sv.hidden = false;
-    svTitle.textContent = 'Buscando foto mais próxima…';
-    svMarker(lngLat);
+    svFrame.hidden = true; svMly.hidden = false;
+    setSvVisible(true);
+    svTitle.textContent = 'Buscando a foto mais próxima…';
+    svMarker(lngLat, null, true);
     try {
       const img = await showStreetPhoto(svMly, mapillaryToken(), lngLat, ({ lngLat: pos, bearing, capturedAt }) => {
-        svMarker(pos, bearing);
+        svMarker(pos, bearing, true);
         svLast = pos;
-        svTitle.textContent = `${label ? `${label} · ` : ''}foto de ${capturedAt ? new Date(capturedAt).toLocaleDateString('pt-BR') : '—'} (Mapillary)`;
+        svTitle.textContent = `${label ? `${label} · ` : ''}${capturedAt ? `foto de ${new Date(capturedAt).toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' })}` : 'foto'} · Mapillary`;
       });
       if (!img) {
-        svTitle.textContent = 'Sem fotos do Mapillary aqui';
+        closeStreetView();
         toast('O Mapillary não tem fotos perto deste ponto — abrindo o Street View do Google numa janela.', 'warn', 6000);
         googlePopup(lngLat);
       }
@@ -293,14 +373,21 @@ function addMapillaryCoverage() {
   if (map.getSource('mly')) return;
   map.addSource('mly', { type: 'vector', tiles: [SOURCES.mapillaryTiles(mapillaryToken())], minzoom: 6, maxzoom: 14, attribution: 'Fotos de rua © Mapillary' });
   const vis = prefs.mlyCoverage ? 'visible' : 'none';
-  map.addLayer({ id: 'mly-seq', type: 'line', source: 'mly', 'source-layer': 'sequence', layout: { visibility: vis, 'line-cap': 'round' }, paint: { 'line-color': '#05cb63', 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 18, 3], 'line-opacity': 0.7 } }, 'cable-casing');
-  map.addLayer({ id: 'mly-img', type: 'circle', source: 'mly', 'source-layer': 'image', minzoom: 16, layout: { visibility: vis }, paint: { 'circle-color': '#05cb63', 'circle-radius': 3, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } }, 'cable-casing');
+  map.addLayer({ id: 'mly-seq', type: 'line', source: 'mly', 'source-layer': 'sequence', layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#05cb63', 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 18, 5], 'line-opacity': 0.55, 'line-blur': 0.5 } }, 'cable-casing');
+  syncCoverage();
+}
+
+// as ruas com foto só aparecem enquanto a ferramenta de foto/Street View está em uso (mapa limpo no resto do tempo)
+function syncCoverage() {
+  const on = prefs.mlyCoverage && (state.tool === 'streetview' || !sv.hidden);
+  if (map.getLayer('mly-seq')) map.setLayoutProperty('mly-seq', 'visibility', on ? 'visible' : 'none');
 }
 
 function setMlyCoverage(on) {
   prefs.mlyCoverage = on; savePrefs();
   if (on && mapillaryToken()) addMapillaryCoverage();
-  for (const id of ['mly-seq', 'mly-img']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+  syncCoverage();
 }
 
 /* ------------------------------------------------------------ modos de base ------------------------------------------------------------ */
@@ -313,7 +400,7 @@ function applyBaseMode(mode, { fly = true } = {}) {
   savePrefs();
   if (!googleActive()) {
     map.setLayoutProperty('sat', 'visibility', prefs.satellite ? 'visible' : 'none');
-    applyBuildings();
+    applyBaseLayers();
     applyTerrain();
   }
   if (fly && mode === 'real') map.easeTo({ pitch: 65, zoom: Math.max(map.getZoom(), 17), duration: 900 });
@@ -331,17 +418,26 @@ function applyTerrain() {
   if (map.getLayer('hillshade')) map.setLayoutProperty('hillshade', 'visibility', prefs.terrain ? 'visible' : 'none');
 }
 
-function applyBuildings() {
-  for (const l of map.getStyle().layers) {
-    if (l['source-layer'] === 'building') map.setLayoutProperty(l.id, 'visibility', prefs.buildings ? 'visible' : 'none');
+const baseOpacity = new Map();
+function applyBaseLayers() {
+  if (googleActive()) return;
+  const sat = prefs.baseMode !== 'map' || !state.basemapOk;
+  for (const id of baseLayerIds) {
+    const l = map.getLayer(id);
+    if (!l) continue;
+    let vis;
+    if (l.type === 'symbol') vis = prefs.labels;
+    else if (l.sourceLayer === 'building') vis = prefs.buildings && (l.type === 'fill-extrusion' || !sat);
+    else vis = !sat;
+    map.setLayoutProperty(id, 'visibility', vis ? 'visible' : 'none');
+    if (l.type === 'fill-extrusion') {
+      if (!baseOpacity.has(id)) baseOpacity.set(id, map.getPaintProperty(id, 'fill-extrusion-opacity') ?? 1);
+      map.setPaintProperty(id, 'fill-extrusion-opacity', sat ? 0.45 : baseOpacity.get(id));
+    }
   }
 }
-
-function applyLabels() {
-  for (const l of map.getStyle().layers) {
-    if (l.type === 'symbol' && !['point-labels', 'cable-labels'].includes(l.id)) map.setLayoutProperty(l.id, 'visibility', prefs.labels ? 'visible' : 'none');
-  }
-}
+const applyBuildings = applyBaseLayers;
+const applyLabels = applyBaseLayers;
 
 function visibleProject() {
   const p = store.project;
@@ -416,8 +512,8 @@ store.on((what) => {
 
 /* ------------------------------------------------------------- interação ------------------------------------------------------------- */
 
-const PICK_LAYERS = ['points', 'net3d', 'cable-line', 'cable-ug', 'cable-casing'];
-const HOVER_LAYERS = ['handles', 'points', 'cable-line', 'cable-ug'];
+const PICK_LAYERS = ['markers', 'points', 'net3d', 'cable-line', 'cable-ug', 'cable-casing'];
+const HOVER_LAYERS = ['handles', 'markers', 'points', 'cable-line', 'cable-ug'];
 let hoverQueued = false;
 
 function pickAt(point, tol = 6) {
@@ -468,6 +564,7 @@ function setTool(tool) {
   renderBanner();
   refreshMap();
   renderDock();
+  syncCoverage();
 }
 
 function select_(sel) {
@@ -593,7 +690,7 @@ map.on('mousedown', (ev) => {
     }
     state.drag = { kind: state.overlayEdit ? 'corner' : 'vertex', i, started: false, moved: false };
   } else if (state.sel?.type === 'el') {
-    const f = map.queryRenderedFeatures(box, { layers: ['points', 'net3d'] }).find((x) => x.properties.ref === state.sel.id);
+    const f = map.queryRenderedFeatures(box, { layers: ['markers', 'points', 'net3d'] }).find((x) => x.properties.ref === state.sel.id);
     if (f) state.drag = { kind: 'el', started: false, moved: false };
   }
   if (state.drag) { ev.preventDefault(); map.dragPan.disable(); }
@@ -654,6 +751,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? store.redo() : store.undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); store.redo(); return; }
   if (typing || document.querySelector('.modal-back')) return;
+  if (e.key === 'Escape' && state.tool === 'select' && !sv.hidden) { closeStreetView(); return; }
   if (e.key === 'Escape') { if (state.draft?.coords.length) { state.draft = { coords: [], nodes: [] }; renderBanner(); refreshDraft(); } else setTool('select'); return; }
   if (e.key === 'Enter' && state.draft) { finishCable(); return; }
   if (e.key === 'Backspace' && state.draft) { e.preventDefault(); undoDraftPoint(); return; }
@@ -987,10 +1085,10 @@ document.addEventListener('mouseover', (e) => {
   if (!t) { tip.classList.remove('show'); return; }
   const r = t.getBoundingClientRect();
   clear(tip, t.dataset.tip, t.dataset.key ? h('kbd', null, t.dataset.key) : null);
-  const left = t.closest('#tabs') ? r.left - 8 : r.right + 10;
-  tip.style.top = `${r.top + r.height / 2 - 14}px`;
-  tip.style.left = `${left}px`;
-  tip.style.transform = t.closest('#tabs') ? 'translateX(-100%)' : '';
+  const toLeft = !!t.closest('#tabs') || r.right + 260 > window.innerWidth;
+  tip.style.top = `${t.closest('.sv-head') ? r.bottom + 8 : r.top + r.height / 2 - 14}px`;
+  tip.style.left = `${toLeft ? r.left - 8 : r.right + 10}px`;
+  tip.style.transform = toLeft ? 'translateX(-100%)' : '';
   tip.classList.add('show');
 });
 document.addEventListener('mousedown', () => tip.classList.remove('show'));
