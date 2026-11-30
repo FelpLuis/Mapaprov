@@ -4,21 +4,27 @@ import { dist, fmtM, lineLength, bboxOf } from './geo.js';
 import { store, uid, emptyProject } from './store.js';
 import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage } from './render.js';
 import { readKmlFile, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
-import { cableLength, powerBudget, materials, materialsCsv } from './analysis.js';
+import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
-import { h, clear, toast, modal, download, pickFile, field, select } from './ui.js';
+import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
 import { showStreetPhoto, closeStreetPhoto, resizeStreetPhoto } from './streetphotos.js';
 
 /* global maplibregl */
 maplibregl.setWorkerUrl(new URL('../vendor/maplibre-gl-csp-worker.js', import.meta.url).href);
 
-const PREFS_KEY = 'fiber3d.prefs.v1';
+const PREFS_KEY = 'fiber3d.prefs.v2';
+const readPrefs = (k) => { try { return JSON.parse(localStorage.getItem(k)) || null; } catch { return null; } };
+// migração da v1: mantém chaves, filtros e posição, mas volta aos padrões leves de renderização
+const oldPrefs = readPrefs('fiber3d.prefs.v1');
+const migrated = oldPrefs ? { ...oldPrefs, terrain: false, exaggeration: 1, satellite: false, baseMode: 'map' } : null;
+const firstRun = !readPrefs(PREFS_KEY) && !oldPrefs;
 const prefs = Object.assign({
-  satellite: false, terrain: true, exaggeration: 1.2, buildings: true, boundary: true, labels: true, scale3d: 3,
+  baseMode: 'map', drawerOpen: false, drawerTab: 'layers',
+  satellite: false, terrain: false, exaggeration: 1, buildings: true, boundary: true, labels: true, scale3d: 3,
   google3d: false, googleZ: 0, googleKey: '', mapillaryToken: '', mlyCoverage: true,
   hiddenKinds: [], hiddenCables: [], autoPoles: true, cableTipo: 'distribuicao', cableFibras: 12, cableLanc: 'aereo', view: null,
-}, (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })());
+}, readPrefs(PREFS_KEY) || migrated || {});
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } };
 
 // chaves compartilhadas pela equipe: arquivo opcional public/config.json no servidor (fora do git)
@@ -33,7 +39,7 @@ const state = {
   measure: [],
   drag: null,
   overlayEdit: null,       // id da imagem de planta em ajuste
-  tab: 'tools',
+  tab: prefs.drawerTab || 'layers',
   hasGlyphs: false,
   basemapOk: false,
 };
@@ -52,6 +58,7 @@ async function loadStyle() {
   } catch {
     // sem acesso ao mapa base vetorial: usa fundo liso + satélite
     prefs.satellite = true;
+    prefs.baseMode = prefs.baseMode === 'map' ? 'sat' : prefs.baseMode;
     return { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#d9dee5' } }] };
   }
 }
@@ -64,12 +71,16 @@ const map = new maplibregl.Map({
   style,
   center: v.center || CITY.center,
   zoom: v.zoom ?? CITY.zoom,
-  pitch: v.pitch ?? CITY.pitch,
+  pitch: v.pitch ?? 50,
   bearing: v.bearing ?? CITY.bearing,
-  maxPitch: 85,
+  maxPitch: 80,
   hash: false,
   attributionControl: { compact: true },
-  canvasContextAttributes: { antialias: true },
+  // desempenho: limita a resolução em telas de alta densidade e só suaviza bordas em telas comuns
+  pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+  canvasContextAttributes: { antialias: (window.devicePixelRatio || 1) < 1.5, powerPreference: 'high-performance' },
+  fadeDuration: 120,
+  refreshExpiredTiles: false,
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
@@ -93,11 +104,11 @@ map.on('load', () => {
   map.addSource('dem-hs', { type: 'raster-dem', tiles: [SOURCES.terrain], tileSize: 256, encoding: 'terrarium', maxzoom: 15 });
   map.addLayer({ id: 'hillshade', type: 'hillshade', source: 'dem-hs', paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#334155' }, layout: { visibility: prefs.terrain ? 'visible' : 'none' } }, beforeSat);
   applyTerrain();
-  try { map.setSky({ 'sky-color': '#7dd3fc', 'horizon-color': '#e0f2fe', 'fog-color': '#e2e8f0', 'sky-horizon-blend': 0.5, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.8 }); } catch { /* opcional */ }
+  try { map.setSky({ 'sky-color': '#2a1d8f', 'horizon-color': '#8fdcff', 'fog-color': '#c9d6f0', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.9 }); } catch { /* opcional */ }
 
   // limite municipal (IBGE)
   map.addSource('boundary', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'boundary-line', type: 'line', source: 'boundary', paint: { 'line-color': '#a855f7', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
+  map.addLayer({ id: 'boundary-line', type: 'line', source: 'boundary', paint: { 'line-color': '#9b00ff', 'line-width': 2.5, 'line-dasharray': [3, 2] }, layout: { visibility: prefs.boundary ? 'visible' : 'none' } });
   fetch(SOURCES.ibge(CITY.ibge)).then((r) => r.json()).then((g) => map.getSource('boundary').setData(g)).catch(() => {});
 
   // planta / referências
@@ -114,36 +125,37 @@ map.on('load', () => {
   map.addSource('handles', { type: 'geojson', data: EMPTY });
 
   map.addLayer({ id: 'cable-casing', type: 'line', source: 'cables', layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#22d3ee', '#0f172a'], 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2, 18, 7], 'line-opacity': 0.55 } });
+    paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', '#140058'], 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2, 18, 7], 'line-opacity': 0.55 } });
   map.addLayer({ id: 'cable-line', type: 'line', source: 'cables', filter: ['!=', ['get', 'lanc'], 'subterraneo'], layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 18, ['case', ['==', ['get', 'tipo'], 'backbone'], 4.5, ['==', ['get', 'tipo'], 'drop'], 1.8, 3.2]] } });
   map.addLayer({ id: 'cable-ug', type: 'line', source: 'cables', filter: ['==', ['get', 'lanc'], 'subterraneo'],
     paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 18, 3.5], 'line-dasharray': [2, 1.5] } });
-  map.addLayer({ id: 'net3d', type: 'fill-extrusion', source: 'net3d',
+  // objetos 3D só de perto (de longe bastam linhas e pontos: bem mais leve)
+  map.addLayer({ id: 'net3d', type: 'fill-extrusion', source: 'net3d', minzoom: 15.5,
     paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-opacity': 0.96 } });
   map.addLayer({ id: 'points', type: 'circle', source: 'points',
     paint: {
       'circle-color': ['get', 'color'],
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'poste', 1.5, 'cliente', 2, 3], 18, ['match', ['get', 'kind'], 'poste', 5, 'cliente', 5, 'pop', 10, 8]],
-      'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#22d3ee', '#0f172a'],
+      'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', '#140058'],
       'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 3, 1.2],
       'circle-pitch-alignment': 'map',
     } });
   if (state.hasGlyphs) {
     map.addLayer({ id: 'point-labels', type: 'symbol', source: 'points', minzoom: 16, filter: ['!=', ['get', 'kind'], 'poste'],
       layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top', 'text-optional': true },
-      paint: { 'text-color': '#f8fafc', 'text-halo-color': '#0f172a', 'text-halo-width': 1.6 } });
+      paint: { 'text-color': '#f8fafc', 'text-halo-color': '#140058', 'text-halo-width': 1.6 } });
     map.addLayer({ id: 'cable-labels', type: 'symbol', source: 'cables', minzoom: 17,
       layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
-      paint: { 'text-color': '#fde68a', 'text-halo-color': '#0f172a', 'text-halo-width': 1.4 } });
+      paint: { 'text-color': '#fde68a', 'text-halo-color': '#140058', 'text-halo-width': 1.4 } });
   }
-  map.addLayer({ id: 'draft-line', type: 'line', source: 'draft', paint: { 'line-color': '#22d3ee', 'line-width': 3, 'line-dasharray': [1.5, 1] } });
-  map.addLayer({ id: 'draft-pt', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#22d3ee', 'circle-radius': 4, 'circle-stroke-color': '#0f172a', 'circle-stroke-width': 1 } });
+  map.addLayer({ id: 'draft-line', type: 'line', source: 'draft', paint: { 'line-color': '#00ceff', 'line-width': 3, 'line-dasharray': [1.5, 1] } });
+  map.addLayer({ id: 'draft-pt', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#00ceff', 'circle-radius': 4, 'circle-stroke-color': '#140058', 'circle-stroke-width': 1 } });
   if (mapillaryToken()) addMapillaryCoverage();
   map.addSource('sv', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'sv-dir', type: 'line', source: 'sv', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#facc15', 'line-width': 4 } });
-  map.addLayer({ id: 'sv', type: 'circle', source: 'sv', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#facc15', 'circle-radius': 8, 'circle-stroke-color': '#0f172a', 'circle-stroke-width': 3, 'circle-pitch-alignment': 'map' } });
-  map.addLayer({ id: 'handles', type: 'circle', source: 'handles', paint: { 'circle-color': '#fff', 'circle-radius': 6, 'circle-stroke-color': '#0891b2', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'map' } });
+  map.addLayer({ id: 'sv', type: 'circle', source: 'sv', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#facc15', 'circle-radius': 8, 'circle-stroke-color': '#140058', 'circle-stroke-width': 3, 'circle-pitch-alignment': 'map' } });
+  map.addLayer({ id: 'handles', type: 'circle', source: 'handles', paint: { 'circle-color': '#fff', 'circle-radius': 6, 'circle-stroke-color': '#9b00ff', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'map' } });
 
   applyBuildings();
   applyLabels();
@@ -153,7 +165,16 @@ map.on('load', () => {
   updateStatus();
   if (!state.basemapOk) toast('Mapa base vetorial indisponível — usando imagem de satélite.', 'warn', 6000);
   if (prefs.google3d) applyGoogleMode();
+  hideLoading();
 });
+
+function hideLoading() {
+  const l = document.getElementById('loading');
+  if (!l || l.classList.contains('done')) return;
+  l.classList.add('done');
+  setTimeout(() => l.remove(), 400);
+}
+setTimeout(hideLoading, 12000); // nunca prende a tela se algum recurso externo demorar
 
 /* ------------------------------------------------------- modo realista (Google) ------------------------------------------------------- */
 
@@ -282,19 +303,26 @@ function setMlyCoverage(on) {
   for (const id of ['mly-seq', 'mly-img']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
 }
 
-/* ------------------------------------------------------- visual realista gratuito ------------------------------------------------------ */
-// satélite + prédios 3D + relevo + câmera inclinada (sem custo)
-function realisticPreset(on) {
-  prefs.satellite = on; prefs.buildings = true; prefs.terrain = on;
+/* ------------------------------------------------------------ modos de base ------------------------------------------------------------ */
+// Mapa (ruas) · Satélite · Realista (satélite + prédios 3D + relevo, câmera inclinada) — todos gratuitos
+function applyBaseMode(mode, { fly = true } = {}) {
+  prefs.baseMode = mode;
+  prefs.satellite = mode !== 'map';
+  prefs.terrain = mode === 'real';
+  if (mode === 'real') prefs.buildings = true;
   savePrefs();
   if (!googleActive()) {
-    map.setLayoutProperty('sat', 'visibility', on ? 'visible' : 'none');
+    map.setLayoutProperty('sat', 'visibility', prefs.satellite ? 'visible' : 'none');
     applyBuildings();
     applyTerrain();
   }
-  map.easeTo({ pitch: on ? 68 : 45, zoom: Math.max(map.getZoom(), on ? 17.3 : map.getZoom()), duration: 900 });
-  document.getElementById('btn-real').classList.toggle('active', on);
-  if (state.tab === 'layers') renderTab();
+  if (fly && mode === 'real') map.easeTo({ pitch: 65, zoom: Math.max(map.getZoom(), 17), duration: 900 });
+  syncModeButtons();
+  if (state.tab === 'layers') renderTabSoon();
+}
+
+function syncModeButtons() {
+  for (const b of document.querySelectorAll('.seg button')) b.classList.toggle('active', b.dataset.mode === prefs.baseMode);
 }
 
 function applyTerrain() {
@@ -322,21 +350,33 @@ function visibleProject() {
 }
 
 let refreshQueued = false;
-function refreshMap() {
+let refreshLight = true;
+let refsKey = '';
+// light = só pontos/linhas (usado durante o arrasto); o 3D é refeito ao soltar
+function refreshMap(light = false) {
+  refreshLight = refreshLight && light;
   if (refreshQueued) return;
   refreshQueued = true;
   requestAnimationFrame(() => {
     refreshQueued = false;
+    const onlyLight = refreshLight;
+    refreshLight = true;
     if (!map.getSource('points')) return;
     const vp = visibleProject();
     map.getSource('points').setData(buildPoints(vp, state.sel));
     map.getSource('cables').setData(buildCableLines(vp, state.sel));
-    map.getSource('net3d').setData(build3D(vp, state.sel, Number(prefs.scale3d) || 3, googleActive() ? Number(prefs.googleZ) || 0 : 0));
-    map.getSource('refs').setData(buildRefs(store.project));
+    if (!onlyLight) {
+      map.getSource('net3d').setData(build3D(vp, state.sel, Number(prefs.scale3d) || 3, googleActive() ? Number(prefs.googleZ) || 0 : 0));
+      const rk = store.project.refs.map((r) => `${r.id}:${r.visible}:${r.color}:${r.geojson.features.length}`).join('|');
+      if (rk !== refsKey) { refsKey = rk; map.getSource('refs').setData(buildRefs(store.project)); }
+    }
     refreshDraft();
     refreshHandles();
   });
 }
+
+let tabTimer = null;
+function renderTabSoon() { clearTimeout(tabTimer); tabTimer = setTimeout(renderTab, 180); }
 
 function refreshDraft() {
   const f = [];
@@ -364,10 +404,12 @@ function refreshHandles() {
 store.on((what) => {
   if (what === 'save-error') { toast('Não foi possível salvar no navegador (espaço cheio?). Exporte o projeto em JSON.', 'error', 8000); return; }
   if (state.sel && !(state.sel.type === 'el' ? store.el(state.sel.id) : store.cable(state.sel.id))) state.sel = null;
-  refreshMap();
+  refreshMap(what === 'drag');
   if (what !== 'drag') {
     renderProps();
-    if (['list', 'bom', 'layers', 'project'].includes(state.tab)) renderTab();
+    if (prefs.drawerOpen && ['list', 'bom', 'layers', 'project'].includes(state.tab)) renderTabSoon();
+    syncUndo();
+    markSaved();
   }
   updateStatus();
 });
@@ -375,6 +417,8 @@ store.on((what) => {
 /* ------------------------------------------------------------- interação ------------------------------------------------------------- */
 
 const PICK_LAYERS = ['points', 'net3d', 'cable-line', 'cable-ug', 'cable-casing'];
+const HOVER_LAYERS = ['handles', 'points', 'cable-line', 'cable-ug'];
+let hoverQueued = false;
 
 function pickAt(point, tol = 6) {
   const layers = PICK_LAYERS.filter((l) => map.getLayer(l));
@@ -423,7 +467,7 @@ function setTool(tool) {
   map.getCanvas().style.cursor = tool === 'select' ? '' : 'crosshair';
   renderBanner();
   refreshMap();
-  if (state.tab === 'tools') renderTab();
+  renderDock();
 }
 
 function select_(sel) {
@@ -574,9 +618,14 @@ map.on('mousemove', (ev) => {
     map.getCanvas().style.cursor = snap ? 'copy' : 'crosshair';
     refreshDraft();
     if (state.tool === 'measure') renderBanner();
-  } else if (state.tool === 'select') {
-    const hit = map.queryRenderedFeatures([[ev.point.x - 5, ev.point.y - 5], [ev.point.x + 5, ev.point.y + 5]], { layers: ['handles', ...PICK_LAYERS].filter((l) => map.getLayer(l)) });
-    map.getCanvas().style.cursor = hit.length ? 'pointer' : '';
+  } else if (state.tool === 'select' && !hoverQueued) {
+    hoverQueued = true;
+    const pt = ev.point;
+    requestAnimationFrame(() => {
+      hoverQueued = false;
+      const hit = map.queryRenderedFeatures([[pt.x - 5, pt.y - 5], [pt.x + 5, pt.y + 5]], { layers: HOVER_LAYERS.filter((l) => map.getLayer(l)) });
+      map.getCanvas().style.cursor = hit.length ? 'pointer' : '';
+    });
   }
   throttledStatus();
 });
@@ -643,20 +692,24 @@ function deleteSelection() {
 
 const statusEl = document.getElementById('status');
 let stT = 0;
-function throttledStatus() { const n = performance.now(); if (n - stT > 80) { stT = n; updateStatus(); } }
+function throttledStatus() { const n = performance.now(); if (n - stT > 120) { stT = n; updateStatus(); } }
+let totalsKey = '', totalsText = '';
+let savedAt = null;
+function markSaved() { savedAt = new Date(); }
 function updateStatus() {
   const c = state.cursor;
-  const parts = [];
-  if (c) {
-    parts.push(`${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}`);
-    const z = prefs.terrain ? map.queryTerrainElevation?.(c) : null;
-    if (z != null) parts.push(`alt. ${Math.round(z / (Number(prefs.exaggeration) || 1))} m`);
-  }
-  parts.push(`zoom ${map.getZoom().toFixed(1)}`);
   const p = store.project;
-  const km = p.cables.reduce((t, x) => t + lineLength(x.coords), 0);
-  parts.push(`${p.elements.length} elementos · ${p.cables.length} cabos · ${fmtM(km)}`);
-  statusEl.replaceChildren(...parts.map((t) => h('span', null, t)));
+  const key = `${p.elements.length}:${p.cables.length}:${p.cables.reduce((t, x) => t + x.coords.length, 0)}`;
+  if (key !== totalsKey) {
+    totalsKey = key;
+    totalsText = `${p.elements.length} elementos · ${p.cables.length} cabos · ${fmtM(p.cables.reduce((t, x) => t + lineLength(x.coords), 0))}`;
+  }
+  const parts = [];
+  if (c) parts.push(h('span', null, `${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}`));
+  parts.push(h('span', null, 'zoom ', h('b', null, map.getZoom().toFixed(1))));
+  parts.push(h('span', null, totalsText));
+  parts.push(h('span', { class: `save${savedAt ? ' ok' : ''}` }, savedAt ? `salvo no navegador ${savedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'salvo automaticamente no navegador'));
+  statusEl.replaceChildren(...parts);
 }
 
 /* --------------------------------------------------------------- banner -------------------------------------------------------------- */
@@ -680,7 +733,7 @@ function renderBanner() {
   }
   if (t === 'measure') {
     const coords = state.hover ? [...state.measure, state.hover] : state.measure;
-    clear(banner, h('b', null, 'Medir'), h('span', null, fmtM(lineLength(coords))), h('span', { class: 'muted' }, 'clique para adicionar pontos'),
+    clear(banner, icon('measure', 18), h('b', null, 'Medir'), h('span', { class: 'pill' }, fmtM(lineLength(coords))), h('span', { class: 'muted' }, 'clique para adicionar pontos'),
       h('button', { class: 'btn xs', onclick: () => { state.measure = []; renderBanner(); refreshDraft(); } }, 'Limpar'),
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Sair (Esc)'));
     return;
@@ -690,7 +743,7 @@ function renderBanner() {
   if (t === 'drop') {
     clear(banner, h('span', { class: 'swatch', style: { background: CABLE_TYPES.drop.color } }), h('b', null, 'Drop'),
       h('span', { class: 'muted' }, 'clique na CTO, nos postes e no cliente (cria o cliente se não existir) · duplo clique/Enter conclui'),
-      h('span', null, `${d.coords.length} pts · ${fmtM(len)}`),
+      h('span', { class: 'pill' }, `${d.coords.length} pts · ${fmtM(len)}`),
       h('button', { class: 'btn xs primary', onclick: finishCable }, 'Concluir'),
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Cancelar'));
     return;
@@ -700,7 +753,7 @@ function renderBanner() {
     select(FIBER_COUNTS.map((n) => [n, `${n} FO`]), prefs.cableFibras, (v) => { prefs.cableFibras = Number(v); savePrefs(); }),
     select([['aereo', 'Aéreo'], ['subterraneo', 'Subterrâneo']], prefs.cableLanc, (v) => { prefs.cableLanc = v; savePrefs(); }),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: prefs.autoPoles, onchange: (e) => { prefs.autoPoles = e.target.checked; savePrefs(); } }), 'criar postes nos vértices'),
-    h('span', null, `${d.coords.length} pts · ${fmtM(len)}`),
+    h('span', { class: 'pill' }, `${d.coords.length} pts · ${fmtM(len)}`),
     h('button', { class: 'btn xs primary', onclick: finishCable }, 'Concluir (Enter)'),
     h('button', { class: 'btn xs', onclick: undoDraftPoint }, 'Desfazer ponto'),
     h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Sair'));
@@ -735,13 +788,22 @@ function googleLinks(lat, lng) {
     h('a', { class: 'btn xs', target: '_blank', rel: 'noopener', href: `https://earth.google.com/web/@${lat},${lng},30a,300d,35y,0h,60t,0r` }, 'Google Earth'));
 }
 
+const propsDot = document.getElementById('props-dot');
 function renderProps() {
   const s = state.sel;
-  if (!s) { right.hidden = true; return; }
+  // o painel flutua sobre o mapa: nada de redimensionar o WebGL a cada seleção
+  if (!s) { right.hidden = true; document.body.classList.remove('props-open'); return; }
   right.hidden = false;
-  if (s.type === 'el') renderElementProps(store.el(s.id));
-  else renderCableProps(store.cable(s.id));
-  requestAnimationFrame(() => map.resize());
+  document.body.classList.add('props-open');
+  if (s.type === 'el') {
+    const e = store.el(s.id);
+    propsDot.style.background = KINDS[e?.kind]?.color || '#fff';
+    renderElementProps(e);
+  } else {
+    const c = store.cable(s.id);
+    propsDot.style.background = CABLE_TYPES[c?.props.tipo]?.color || '#fff';
+    renderCableProps(c);
+  }
 }
 
 function renderElementProps(e) {
@@ -847,54 +909,111 @@ function fit(coords) {
 /* --------------------------------------------------------------- abas ---------------------------------------------------------------- */
 
 const tabBody = document.getElementById('tab-body');
-document.getElementById('tabs').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-tab]');
-  if (!b) return;
-  state.tab = b.dataset.tab;
-  for (const x of document.querySelectorAll('#tabs button')) x.classList.toggle('active', x === b);
-  renderTab();
-});
+const drawer = document.getElementById('drawer');
+const drawerTitle = document.getElementById('drawer-title');
+const TABS = [
+  ['layers', 'layers', 'Camadas'],
+  ['project', 'folder', 'Projeto e IXC'],
+  ['list', 'list', 'Elementos'],
+  ['bom', 'bom', 'Materiais e sinal'],
+  ['help', 'help', 'Como usar'],
+];
+const tabsEl = document.getElementById('tabs');
+for (const [id, ic, label] of TABS) {
+  tabsEl.appendChild(h('button', { dataset: { tab: id, tip: label }, 'aria-label': label, onclick: () => openTab(id) }, icon(ic, 20)));
+}
+document.getElementById('drawer-close').appendChild(icon('chevronLeft', 18));
+document.getElementById('drawer-close').onclick = () => setDrawer(false);
+
+function setDrawer(open) {
+  prefs.drawerOpen = open; savePrefs();
+  drawer.classList.toggle('open', open);
+  syncTabs();
+  if (open) renderTab();
+}
+function openTab(id) {
+  if (prefs.drawerOpen && state.tab === id) { setDrawer(false); return; }
+  state.tab = id; prefs.drawerTab = id;
+  setDrawer(true);
+}
+function syncTabs() {
+  for (const b of tabsEl.querySelectorAll('button')) b.classList.toggle('active', prefs.drawerOpen && b.dataset.tab === state.tab);
+  drawerTitle.textContent = TABS.find((t) => t[0] === state.tab)?.[2] || '';
+}
 
 function renderTab() {
+  clearTimeout(tabTimer);
+  if (!prefs.drawerOpen) return;
   const t = state.tab;
-  if (t === 'tools') clear(tabBody, toolsTab());
-  else if (t === 'layers') clear(tabBody, layersTab());
+  syncTabs();
+  const st = tabBody.scrollTop;
+  if (t === 'layers') clear(tabBody, layersTab());
   else if (t === 'project') clear(tabBody, projectTab());
   else if (t === 'list') clear(tabBody, listTab());
   else if (t === 'bom') clear(tabBody, bomTab());
+  else clear(tabBody, helpTab());
+  tabBody.scrollTop = st;
 }
 
-function toolBtn(tool, label, color, key) {
-  return h('button', { class: `btn${state.tool === tool ? ' active' : ''}`, onclick: () => setTool(tool) },
-    color ? h('span', { class: 'swatch', style: { background: color } }) : null, label, key ? h('kbd', null, key) : null);
+/* ---------------------------------------------------------------- dock ---------------------------------------------------------------- */
+
+const dock = document.getElementById('dock');
+const DOCK = [
+  ['select', 'select', 'Selecionar e mover', 'V'],
+  ['measure', 'measure', 'Medir distância', 'N'],
+  ['streetview', 'streetview', 'Foto da rua / Street View', 'S'],
+  '-', 'CABOS',
+  ['cable', 'cable', 'Lançar cabo', 'K', () => CABLE_TYPES[prefs.cableTipo].color],
+  ['drop', 'drop', 'Drop até o cliente', 'D', () => CABLE_TYPES.drop.color],
+  '-', 'REDE',
+  ...KIND_ORDER.map((k) => [`add:${k}`, k, KINDS[k].label, KINDS[k].key, () => KINDS[k].color]),
+];
+function renderDock() {
+  document.getElementById('btn-sv').classList.toggle('active', state.tool === 'streetview');
+  clear(dock, DOCK.map((d) => {
+    if (d === '-') return h('div', { class: 'dock-sep' });
+    if (typeof d === 'string') return h('div', { class: 'dock-label' }, d);
+    const [tool, ic, label, key, color] = d;
+    return h('button', { class: `dock-btn${state.tool === tool ? ' active' : ''}`, dataset: { tip: label, key }, 'aria-label': label, onclick: () => setTool(state.tool === tool && tool !== 'select' ? 'select' : tool) },
+      icon(ic, 21), color ? h('span', { class: 'dot', style: { background: color() } }) : null);
+  }));
 }
 
-function toolsTab() {
+// dicas flutuantes (dock, trilho e botões com data-tip)
+const tip = h('div', { class: 'tip' });
+document.body.appendChild(tip);
+document.addEventListener('mouseover', (e) => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.classList.remove('show'); return; }
+  const r = t.getBoundingClientRect();
+  clear(tip, t.dataset.tip, t.dataset.key ? h('kbd', null, t.dataset.key) : null);
+  const left = t.closest('#tabs') ? r.left - 8 : r.right + 10;
+  tip.style.top = `${r.top + r.height / 2 - 14}px`;
+  tip.style.left = `${left}px`;
+  tip.style.transform = t.closest('#tabs') ? 'translateX(-100%)' : '';
+  tip.classList.add('show');
+});
+document.addEventListener('mousedown', () => tip.classList.remove('show'));
+
+function helpTab() {
   return [
-    h('h4', null, 'Edição'),
-    h('div', { class: 'tool-grid' },
-      toolBtn('select', 'Selecionar / mover', null, 'V'),
-      toolBtn('measure', 'Medir distância', null, 'N'),
-      toolBtn('streetview', 'Street View', '#facc15', 'S')),
-    h('h4', null, 'Cabos'),
-    h('div', { class: 'tool-grid' },
-      toolBtn('cable', 'Lançar cabo', CABLE_TYPES[prefs.cableTipo].color, 'K'),
-      toolBtn('drop', 'Drop p/ cliente', CABLE_TYPES.drop.color, 'D')),
-    h('h4', null, 'Elementos'),
-    h('div', { class: 'tool-grid' }, KIND_ORDER.map((k) => toolBtn(`add:${k}`, KINDS[k].short === 'Marcador' ? 'Marcador' : KINDS[k].label.split(' · ')[0], KINDS[k].color, KINDS[k].key))),
-    h('h4', null, 'Como projetar'),
     h('div', { class: 'hint' },
-      h('p', null, '1. ', h('b', null, 'POP/OLT'), ': posicione o ponto de presença.'),
-      h('p', null, '2. ', h('b', null, 'Lançar cabo'), ': clique de poste em poste (encaixa em postes/caixas próximos; sem poste, cria um). Duplo clique ou Enter conclui, botão direito desfaz o último ponto.'),
-      h('p', null, '3. ', h('b', null, 'CEO/CTO'), ': clique sobre um poste para instalar a caixa nele — os cabos do poste passam a chegar na caixa.'),
-      h('p', null, '4. Abra a caixa e use o ', h('b', null, 'Diagrama de fusões'), ' para ligar fibras e splitters.'),
-      h('p', null, '5. ', h('b', null, 'Drop'), ': da CTO até a casa do cliente. A ocupação da CTO e o sinal estimado aparecem no painel.'),
-      h('p', null, h('b', null, 'Ctrl+Z / Ctrl+Y'), ' desfaz/refaz · ', h('b', null, 'Del'), ' exclui · ', h('b', null, 'Esc'), ' sai da ferramenta · arraste com botão direito para girar e inclinar o 3D.')),
+      h('p', null, h('b', null, '1. POP/OLT'), ' — posicione o ponto de presença (tecla P).'),
+      h('p', null, h('b', null, '2. Lançar cabo'), ' (K) — clique de poste em poste. Encaixa em postes e caixas próximos; sem poste, cria um. Duplo clique ou Enter conclui, botão direito desfaz o último ponto.'),
+      h('p', null, h('b', null, '3. CEO/CTO'), ' (E/C) — clique sobre um poste para instalar a caixa nele; os cabos do poste passam a chegar na caixa.'),
+      h('p', null, h('b', null, '4. Fusões'), ' — selecione a caixa e abra o diagrama para ligar fibras e splitters.'),
+      h('p', null, h('b', null, '5. Drop'), ' (D) — da CTO até a casa do cliente. Ocupação e sinal aparecem no painel.')),
+    h('h4', null, 'Atalhos'),
+    ...[['V', 'Selecionar / mover'], ['K', 'Cabo'], ['D', 'Drop'], ['P E C O R L M', 'POP, CEO, CTO, Poste, Reserva, Cliente, Marcador'], ['N', 'Medir'], ['S', 'Foto da rua'], ['Del', 'Excluir seleção'], ['Ctrl+Z / Ctrl+Y', 'Desfazer / refazer'], ['Esc', 'Sair da ferramenta'], ['Botão direito + arrastar', 'Girar e inclinar o 3D']]
+      .map(([k, d]) => h('div', { class: 'stat' }, h('span', null, d), h('b', null, k))),
+    h('h4', null, 'Desempenho'),
+    h('p', { class: 'muted' }, 'Se o mapa ficar pesado, use o modo "Mapa" ou "Satélite" (sem relevo) e diminua a inclinação. Os objetos 3D da rede aparecem a partir do zoom 15,5.'),
   ];
 }
 
-function check(label, value, onchange, color) {
-  return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: value, onchange: (e) => onchange(e.target.checked) }), color ? h('span', { class: 'swatch', style: { background: color } }) : null, label);
+function check(label, value, onchange, color, count) {
+  return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: value, onchange: (e) => onchange(e.target.checked) }),
+    color ? h('span', { class: 'swatch', style: { background: color } }) : null, label, count != null ? h('small', { class: 'muted' }, count) : null);
 }
 
 function layersTab() {
@@ -906,54 +1025,55 @@ function layersTab() {
   const mlyInp = h('input', { type: 'password', placeholder: siteConfig.mapillaryToken ? 'definido no servidor (config.json)' : 'MLY|…', value: prefs.mapillaryToken, autocomplete: 'off' });
   const zRange = h('input', { type: 'range', min: -30, max: 30, step: 0.5, value: prefs.googleZ, oninput: (e) => { prefs.googleZ = Number(e.target.value); zLabel.textContent = `${prefs.googleZ} m`; savePrefs(); refreshMap(); } });
   const zLabel = h('b', null, `${prefs.googleZ} m`);
+  const modeBtn = (mode, ic, label) => h('button', { class: `btn${prefs.baseMode === mode ? ' active' : ''}`, onclick: () => applyBaseMode(mode) }, icon(ic, 17), label);
+  const countK = (k) => p.elements.filter((e) => e.kind === k).length;
   return [
-    h('h4', null, 'Fotos de rua (grátis)'),
-    check('Mostrar onde há fotos do Mapillary (linhas verdes)', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em "Chaves de API" abaixo.', 'warn'); setMlyCoverage(v2); }),
-    h('p', { class: 'muted' }, 'Tecla S: clique numa rua e a foto real aparece no painel (Mapillary). Sem token, abre o Street View do Google numa janela ao lado — sem custo.'),
-    h('h4', null, 'Google 3D fotorrealista (pago, opcional)'),
-    check('Prédios, postes e árvores reais em 3D (exige chave com faturamento)', prefs.google3d, (v2) => {
-      if (v2 && !googleKey()) { toast('Cadastre a chave do Google em "Chaves de API" abaixo.', 'warn'); renderTab(); return; }
-      prefs.google3d = v2; savePrefs(); applyGoogleMode(); renderTab();
-    }),
-    prefs.google3d ? field('Altura da rede sobre o modelo do Google', h('div', { class: 'row' }, zRange, zLabel), 'Se os cabos ficarem enterrados ou flutuando, ajuste aqui (o modelo do Google tem relevo próprio).') : null,
-    prefs.google3d ? h('p', { class: 'muted' }, 'Neste modo o mapa OSM, o satélite e o relevo ficam ocultos (o Google não permite misturar).') : null,
-    h('h4', null, 'Mapa base'),
-    check('Imagem de satélite', prefs.satellite, (v2) => { prefs.satellite = v2; savePrefs(); map.setLayoutProperty('sat', 'visibility', v2 ? 'visible' : 'none'); }),
-    check('Prédios 3D (OpenStreetMap)', prefs.buildings, (v2) => { prefs.buildings = v2; savePrefs(); applyBuildings(); }),
-    check('Relevo 3D (Serra do Mar)', prefs.terrain, (v2) => { prefs.terrain = v2; savePrefs(); applyTerrain(); }),
-    field('Exagero do relevo', exag),
-    check('Rótulos de ruas e bairros', prefs.labels, (v2) => { prefs.labels = v2; savePrefs(); applyLabels(); }),
-    check('Limite municipal (IBGE)', prefs.boundary, (v2) => { prefs.boundary = v2; savePrefs(); map.setLayoutProperty('boundary-line', 'visibility', v2 ? 'visible' : 'none'); }),
-    field('Espessura dos objetos 3D', scale, 'Aumenta postes, caixas e cabos para ficarem visíveis de longe.'),
+    h('h4', null, 'Visualização'),
+    h('div', { class: 'row' }, modeBtn('map', 'map', 'Mapa'), modeBtn('sat', 'satellite', 'Satélite'), modeBtn('real', 'cube', 'Realista')),
+    h('div', { style: { marginTop: '8px' } },
+      check('Prédios 3D', prefs.buildings, (v2) => { prefs.buildings = v2; savePrefs(); applyBuildings(); }),
+      check('Relevo 3D (Serra do Mar) — mais pesado', prefs.terrain, (v2) => { prefs.terrain = v2; savePrefs(); applyTerrain(); }),
+      prefs.terrain ? field('Exagero do relevo', exag) : null,
+      check('Nomes de ruas e bairros', prefs.labels, (v2) => { prefs.labels = v2; savePrefs(); applyLabels(); }),
+      check('Limite do município (IBGE)', prefs.boundary, (v2) => { prefs.boundary = v2; savePrefs(); map.setLayoutProperty('boundary-line', 'visibility', v2 ? 'visible' : 'none'); }),
+      field('Tamanho dos objetos 3D da rede', scale)),
     h('h4', null, 'Rede'),
-    ...KIND_ORDER.map((k) => check(`${KINDS[k].label} (${p.elements.filter((e) => e.kind === k).length})`, !prefs.hiddenKinds.includes(k), (on) => toggleIn('hiddenKinds', k, on), KINDS[k].color)),
-    ...Object.entries(CABLE_TYPES).map(([k, d]) => check(`Cabos · ${d.label} (${p.cables.filter((c) => c.props.tipo === k).length})`, !prefs.hiddenCables.includes(k), (on) => toggleIn('hiddenCables', k, on), d.color)),
-    h('h4', null, 'Dados da cidade (OpenStreetMap)'),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn', onclick: loadOsmPoles }, 'Postes do OSM na área visível'),
-      h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes reais (Mapillary)'),
-      h('button', { class: 'btn', onclick: loadBairros }, 'Bairros de Cubatão')),
+    ...KIND_ORDER.map((k) => check(h('span', { style: { flex: 1 } }, KINDS[k].label), !prefs.hiddenKinds.includes(k), (on) => toggleIn('hiddenKinds', k, on), KINDS[k].color, countK(k))),
+    ...Object.entries(CABLE_TYPES).map(([k, d]) => check(h('span', { style: { flex: 1 } }, `Cabo ${d.label}`), !prefs.hiddenCables.includes(k), (on) => toggleIn('hiddenCables', k, on), d.color, p.cables.filter((c) => c.props.tipo === k).length)),
+    h('h4', null, 'Fotos de rua (grátis)'),
+    check('Ruas com fotos do Mapillary (verde)', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em "Chaves de API".', 'warn'); setMlyCoverage(v2); }, '#05cb63'),
+    h('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '12.5px' } }, 'Tecla S e clique numa rua para ver a foto real.'),
+    h('h4', null, 'Dados da cidade'),
+    h('div', { class: 'btn-grid' },
+      h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes (Mapillary)'),
+      h('button', { class: 'btn', onclick: loadOsmPoles }, 'Postes (OSM)'),
+      h('button', { class: 'btn', style: { gridColumn: '1 / -1' }, onclick: loadBairros }, 'Bairros de Cubatão')),
     h('div', { id: 'bairros' }),
-    h('h4', null, `Camadas de referência (${p.refs.length})`),
+    h('h4', null, `Referências e plantas (${p.refs.length + p.overlays.length})`),
     ...p.refs.map((r) => h('div', { class: 'row' },
-      check(`${r.name} (${r.geojson.features.length})`, r.visible, (on) => { store.checkpoint(); r.visible = on; store.changed(); }, r.color),
+      check(h('span', { style: { flex: 1 } }, r.name), r.visible, (on) => { store.checkpoint(); r.visible = on; store.changed(); }, r.color),
       h('button', { class: 'btn xs', onclick: () => fit(r.geojson.features.flatMap(coordsOf)) }, 'ver'),
-      h('button', { class: 'btn xs', onclick: () => { store.checkpoint(); p.refs = p.refs.filter((x) => x !== r); store.changed(); } }, '✕'))),
-    h('h4', null, `Plantas / imagens sobrepostas (${p.overlays.length})`),
+      h('button', { class: 'btn xs', title: 'Remover', onclick: () => { store.checkpoint(); p.refs = p.refs.filter((x) => x !== r); store.changed(); } }, '✕'))),
     ...p.overlays.map(overlayRow),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn', onclick: importReference }, '+ Referência KML/KMZ/GeoJSON'),
+    h('div', { class: 'btn-grid' },
+      h('button', { class: 'btn', onclick: importReference }, '+ KML/GeoJSON'),
       h('button', { class: 'btn', onclick: addOverlay }, '+ Imagem de planta')),
     h('h4', null, 'Chaves de API'),
-    field('Mapillary (grátis — recomendado)', mlyInp, 'Crie uma conta e um app em mapillary.com/dashboard/developers e copie o "Client Token". Libera as fotos de rua no painel e os postes detectados.'),
-    field('Google Maps Platform (opcional, exige cartão)', keyInp, 'Só se tiver faturamento no Google Cloud: "Map Tiles API" (3D) e "Maps Embed API" (Street View embutido).'),
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => {
+    field('Mapillary (grátis)', mlyInp, siteConfig.mapillaryToken ? 'Já configurado no servidor para toda a equipe.' : 'Token "Client Token" de mapillary.com/dashboard/developers.'),
+    h('details', null, h('summary', { class: 'muted' }, 'Google (opcional, exige cartão)'),
+      field('Chave Google Maps Platform', keyInp, '"Map Tiles API" (3D fotorrealista) e "Maps Embed API" (Street View embutido).'),
+      check('Prédios fotorrealistas do Google em 3D', prefs.google3d, (v2) => {
+        if (v2 && !googleKey()) { toast('Salve a chave do Google primeiro.', 'warn'); renderTab(); return; }
+        prefs.google3d = v2; savePrefs(); applyGoogleMode(); renderTab();
+      }),
+      prefs.google3d ? field('Altura da rede sobre o modelo do Google', h('div', { class: 'row' }, zRange, zLabel)) : null),
+    h('button', { class: 'btn primary block', style: { marginTop: '10px' }, onclick: () => {
       prefs.googleKey = keyInp.value.trim(); prefs.mapillaryToken = mlyInp.value.trim(); savePrefs();
       if (googleActive()) { disableGoogle3D(map); prefs.google3d = !!googleKey(); applyGoogleMode(); }
       if (mapillaryToken() && prefs.mlyCoverage) addMapillaryCoverage();
       toast('Chaves salvas neste navegador.');
       renderTab();
-    } }, 'Salvar chaves')),
+    } }, 'Salvar chaves'),
   ];
 }
 
@@ -1107,7 +1227,7 @@ function projectTab() {
       h('p', null, h('b', null, 'Trazer do IXC: '), 'no IXC abra ', h('b', null, 'Fiber Docs'), ', escolha o projeto e use a opção de exportar em KML/KMZ. Depois clique em “Importar KML/KMZ” abaixo.'),
       h('p', null, 'Os elementos são reconhecidos pelo nome e pela pasta (CTO, CEO, POP/OLT, poste, reserva, cliente, drop, backbone, “12FO”…). Vértices de cabo a até 3 m de um elemento são ligados a ele.'),
       h('p', null, h('b', null, 'Levar para o IXC: '), 'exporte em KMZ e importe no Fiber Docs (ou abra no Google Earth).')),
-    h('div', { class: 'tool-grid', style: { marginTop: '8px' } },
+    h('div', { class: 'btn-grid', style: { marginTop: '8px' } },
       h('button', { class: 'btn primary', onclick: () => importKml(false) }, 'Importar KML/KMZ'),
       h('button', { class: 'btn', onclick: () => importKml(true) }, 'Importar e substituir'),
       h('button', { class: 'btn', onclick: () => exportKml('kmz') }, 'Exportar KMZ'),
@@ -1115,17 +1235,21 @@ function projectTab() {
       h('button', { class: 'btn', onclick: () => download(`${slug(p.name)}.geojson`, JSON.stringify(toGeoJSON(p)), 'application/geo+json') }, 'Exportar GeoJSON'),
       h('button', { class: 'btn', onclick: importReference }, 'KML como referência')),
     h('h4', null, 'Arquivo do projeto'),
-    h('div', { class: 'tool-grid' },
+    h('div', { class: 'btn-grid' },
       h('button', { class: 'btn', onclick: () => download(`${slug(p.name)}.fiber3d.json`, JSON.stringify(p, null, 1), 'application/json') }, 'Salvar (.json)'),
       h('button', { class: 'btn', onclick: openProjectFile }, 'Abrir (.json)'),
       h('button', { class: 'btn danger', onclick: newProject }, 'Novo projeto')),
     h('p', { class: 'muted' }, 'O projeto é salvo automaticamente neste navegador. Para compartilhar ou guardar cópia, use “Salvar (.json)” ou exporte em KMZ.'),
     h('h4', null, 'Resumo'),
-    ...KIND_ORDER.map((k) => h('div', { class: 'stat' }, h('span', null, KINDS[k].label), h('b', null, p.elements.filter((e) => e.kind === k).length))),
-    ...Object.entries(CABLE_TYPES).map(([k, d]) => {
-      const cs = p.cables.filter((c) => c.props.tipo === k);
-      return h('div', { class: 'stat' }, h('span', null, `Cabos · ${d.label}`), h('b', null, `${cs.length} · ${fmtM(cs.reduce((t, c) => t + cableLength(p, c).total, 0))}`));
-    }),
+    h('div', { class: 'cards' },
+      ...KIND_ORDER.filter((k) => k !== 'marcador').map((k) => h('div', { class: 'card' },
+        h('div', { class: 'n' }, p.elements.filter((e) => e.kind === k).length),
+        h('div', { class: 'l' }, h('span', { class: 'swatch', style: { background: KINDS[k].color } }), KINDS[k].short))),
+      ...Object.entries(CABLE_TYPES).map(([k, d]) => {
+        const cs = p.cables.filter((c) => c.props.tipo === k);
+        return h('div', { class: 'card' }, h('div', { class: 'n' }, fmtM(cs.reduce((t, c) => t + cableLength(p, c).total, 0))),
+          h('div', { class: 'l' }, h('span', { class: 'swatch', style: { background: d.color } }), `${d.label.split(' ')[0]} · ${cs.length}`));
+      })),
   ];
 }
 
@@ -1247,7 +1371,8 @@ function bomTab() {
   const p = store.project;
   const rows = materials(p);
   const ctos = p.elements.filter((e) => e.kind === 'cto');
-  const budgets = ctos.map((e) => ({ e, b: powerBudget(p, e) }));
+  const graph = buildGraph(p);
+  const budgets = ctos.map((e) => ({ e, b: powerBudget(p, e, graph) }));
   return [
     h('h4', null, 'Lista de materiais'),
     rows.length ? h('table', null, h('thead', null, h('tr', null, h('th', null, 'Item'), h('th', null, 'Qtd'))),
@@ -1298,20 +1423,35 @@ async function runSearch(q) {
 
 /* ------------------------------------------------------------- topo ----------------------------------------------------------------- */
 
-document.getElementById('btn-undo').onclick = () => store.undo();
-document.getElementById('btn-redo').onclick = () => store.redo();
+const undoBtn = document.getElementById('btn-undo');
+const redoBtn = document.getElementById('btn-redo');
+undoBtn.appendChild(icon('undo', 19));
+redoBtn.appendChild(icon('redo', 19));
+undoBtn.onclick = () => store.undo();
+redoBtn.onclick = () => store.redo();
+function syncUndo() { undoBtn.disabled = !store.history.length; redoBtn.disabled = !store.future.length; }
+syncUndo();
+document.getElementById('btn-sv').appendChild(icon('streetview', 20));
+document.getElementById('props-close').appendChild(icon('close', 18));
+document.getElementById('sv-close').appendChild(icon('close', 16));
+document.getElementById('search-ico').appendChild(icon('search', 18));
+for (const b of document.querySelectorAll('.seg button')) b.onclick = () => applyBaseMode(b.dataset.mode);
 const viewBtn = document.getElementById('btn-view');
 viewBtn.onclick = () => {
   const is3d = map.getPitch() > 5;
   map.easeTo({ pitch: is3d ? 0 : 62, bearing: is3d ? 0 : -25, duration: 800 });
 };
 document.getElementById('btn-sv').onclick = () => setTool(state.tool === 'streetview' ? 'select' : 'streetview');
-document.getElementById('btn-real').onclick = () => realisticPreset(!(prefs.satellite && prefs.terrain));
-document.getElementById('btn-real').classList.toggle('active', prefs.satellite && prefs.terrain);
 map.on('pitchend', () => { viewBtn.textContent = map.getPitch() > 5 ? '2D' : '3D'; });
 viewBtn.textContent = map.getPitch() > 5 ? '2D' : '3D';
 
+if (firstRun) { state.tab = 'help'; prefs.drawerOpen = true; }
+drawer.classList.toggle('open', !!prefs.drawerOpen);
+syncTabs();
+syncModeButtons();
+renderDock();
 renderTab();
 renderBanner();
+updateStatus();
 
 export { map, store, state, modal };

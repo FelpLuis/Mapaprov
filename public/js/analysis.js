@@ -33,11 +33,12 @@ export function buildGraph(project) {
       last = n; acc = 0;
     }
   }
+  adj.kindOf = new Map(project.elements.map((e) => [e.id, e.kind]));
   return adj;
 }
 
 export function pathToPop(project, fromId, graph = buildGraph(project)) {
-  const kindOf = new Map(project.elements.map((e) => [e.id, e.kind]));
+  const kindOf = graph.kindOf || new Map(project.elements.map((e) => [e.id, e.kind]));
   const D = new Map([[fromId, 0]]), prev = new Map();
   const todo = new Set([fromId]);
   while (todo.size) {
@@ -61,8 +62,8 @@ export function pathToPop(project, fromId, graph = buildGraph(project)) {
  * Estimativa do sinal na caixa/cliente: Tx do POP − (fibra + fusões + conectores + splitters).
  * Splitters considerados: os das CEOs no caminho e o da própria caixa (CTOs intermediárias são tratadas como passagem).
  */
-export function powerBudget(project, el) {
-  const r = pathToPop(project, el.id);
+export function powerBudget(project, el, graph) {
+  const r = pathToPop(project, el.id, graph || buildGraph(project));
   if (!r) return null;
   const byId = new Map(project.elements.map((e) => [e.id, e]));
   const pop = byId.get(r.path[r.path.length - 1]);

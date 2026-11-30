@@ -2,7 +2,7 @@
 import { KINDS, CABLE_TYPES } from './config.js';
 import { band, circle, dist, lerp, rect } from './geo.js';
 
-const SEL = '#22d3ee';
+const SEL = '#00ceff';
 
 export function cableColor(c) {
   return c.props.cor || (CABLE_TYPES[c.props.tipo] || CABLE_TYPES.distribuicao).color;
@@ -94,7 +94,7 @@ export function build3D(project, sel, s = 3, z = 0) {
       const span = dist(a, b);
       const ha = hAt(i - 1), hb = hAt(i);
       const sag = Math.min(0.7, span * 0.012);
-      const n = Math.max(1, Math.min(14, Math.ceil(span / 3)));
+      const n = Math.max(1, Math.min(8, Math.ceil(span / 5)));
       for (let k = 0; k < n; k++) {
         const t0 = k / n, t1 = (k + 1) / n, tm = (t0 + t1) / 2;
         const h = ha + (hb - ha) * tm - sag * 4 * tm * (1 - tm);
