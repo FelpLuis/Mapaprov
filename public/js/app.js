@@ -6,7 +6,7 @@ import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsag
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
-import { BUILTIN, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
+import { BUILTIN, MINI3D, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
 import { showStreetPhoto, closeStreetPhoto, resizeStreetPhoto, toggleSpatial } from './streetphotos.js';
@@ -144,13 +144,16 @@ map.on('load', () => {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'poste', 1.2, 'cliente', 2, 3.2], 15, ['match', ['get', 'kind'], 'poste', 2.2, 'cliente', 3, 4.5], 18, ['match', ['get', 'kind'], 'poste', 4.5, 3]],
       'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', ['==', ['get', 'kind'], 'poste'], '#140058', '#ffffff'],
       'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 3, ['==', ['get', 'kind'], 'poste'], 1, 1.4],
+      // de perto (onde aparecem os ícones) some a bolinha embaixo deles; postes continuam como ponto
+      'circle-opacity': ['step', ['zoom'], 1, 15, ['case', ['==', ['get', 'kind'], 'poste'], 1, 0]],
+      'circle-stroke-opacity': ['step', ['zoom'], 1, 15, ['case', ['==', ['get', 'kind'], 'poste'], 1, 0]],
       'circle-pitch-alignment': 'map',
     } });
   map.addLayer({ id: 'markers', type: 'symbol', source: 'points', minzoom: 15, filter: ['!=', ['get', 'kind'], 'poste'],
     layout: {
       'icon-image': ['get', 'icon'],
       'icon-anchor': ['get', 'anchor'],
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 15, ['match', ['get', 'kind'], 'cliente', 0.45, 'marcador', 0.45, 0.6], 17, ['match', ['get', 'kind'], 'cliente', 0.6, 'marcador', 0.6, 0.8], 19, ['match', ['get', 'kind'], 'cliente', 0.75, 'marcador', 0.7, 1]],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 15, ['match', ['get', 'kind'], 'cliente', 0.5, 'marcador', 0.55, 0.65], 17, ['match', ['get', 'kind'], 'cliente', 0.7, 'marcador', 0.7, 0.9], 19, ['match', ['get', 'kind'], 'cliente', 0.85, 'marcador', 0.8, 1.1]],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
       'symbol-sort-key': ['case', ['==', ['get', 'sel'], 1], 2, ['==', ['get', 'kind'], 'cliente'], 0, 1],
@@ -1955,7 +1958,9 @@ function pickIcon(kind, current, onPick) {
   const render = () => {
     const p = store.project;
     clear(body,
-      h('h4', null, 'Biblioteca'),
+      h('h4', null, 'Miniaturas 3D'),
+      h('div', { class: 'icon-grid' }, Object.entries(MINI3D).map(([k, label]) => iconTile(`3d:${k}`, label, kind, current, pick))),
+      h('h4', null, 'Símbolos em círculo'),
       h('div', { class: 'icon-grid' },
         iconTile('pin', 'Pino com sigla', kind, current, pick),
         ...Object.entries(BUILTIN).map(([k, v]) => iconTile(`b:${k}`, v.label, kind, current, pick))),
