@@ -1714,6 +1714,7 @@ function placesPanel() {
         showMenu(r.left, r.bottom + 4, [
           'Projeto',
           { label: 'Importar e substituir o projeto', icon: 'folder', fn: () => importKml(true) },
+          { label: 'Atualizar só cores e PON a partir de um KMZ', icon: 'eye', fn: updateColorsFromKml },
           { label: 'Importar KML como referência', icon: 'layers', fn: importReference },
           { label: 'Exportar KML', icon: 'copy', fn: () => exportKml('kml') },
           { label: 'Exportar GeoJSON', icon: 'copy', fn: () => download(`${slug(p.name)}.geojson`, JSON.stringify(toGeoJSON(p)), 'application/geo+json') },
@@ -1745,7 +1746,8 @@ async function importKml(replace) {
   try {
     const arc = await readKmlArchive(file);
     const r = parseKml(arc.text);
-    await resolveIconColors(r.elements, arc.zip, arc.base);
+    const unresolved = await resolveIconColors(r.elements, arc.zip, arc.base);
+    setTimeout(() => colorReport(r, unresolved), 400);
     if (!r.elements.length && !r.cables.length && !r.refFeatures.length) { toast('Nenhum elemento encontrado no arquivo.', 'warn'); return; }
     store.checkpoint();
     const p = replace ? { ...emptyProject(file.name.replace(/\.(kmz|kml)$/i, '')), refs: [], overlays: store.project.overlays } : store.project;
@@ -1764,6 +1766,52 @@ async function importKml(replace) {
     toast(`Importado: ${byKind || '0 pontos'} · ${r.cables.length} cabos (${linked} ligações)${r.refFeatures.length ? ` · ${r.refFeatures.length} áreas` : ''}.`, 'info', 8000);
   } catch (err) {
     toast(`Não foi possível importar: ${err.message}`, 'error', 7000);
+  }
+}
+
+// avisa quando pontos do KMZ ficaram sem a cor original e mostra o trecho do KML para diagnóstico
+function colorReport(r, unresolved) {
+  const pts = r.elements.filter((e) => e.kind !== 'poste');
+  const sem = pts.filter((e) => !e.props.cor);
+  if (!sem.length) return;
+  const sample = (r.samples || []).join('\n\n');
+  const pre = h('pre', { style: 'white-space:pre-wrap;max-height:240px;overflow:auto;background:var(--bg);padding:10px;border-radius:8px;font-size:11.5px' }, sample || '(sem amostra)');
+  modal('Cores do KMZ', h('div', null,
+    h('p', null, h('b', null, `${sem.length} de ${pts.length}`), ' pontos ficaram sem a cor do KMZ e aparecem com a cor padrão do tipo.'),
+    unresolved?.size ? h('div', null, h('p', { class: 'muted' }, 'Ícones cuja cor não foi reconhecida:'),
+      h('ul', { style: 'font-size:12px;word-break:break-all' }, [...unresolved].slice(0, 8).map(([href, n]) => h('li', null, `${href}  (${n})`)))) : null,
+    h('p', { class: 'muted' }, 'Copie o trecho abaixo e envie para ajustarmos a leitura das cores do seu KMZ:'),
+    pre,
+    h('div', { class: 'row', style: { marginTop: '10px' } },
+      h('button', { class: 'btn primary', onclick: () => copyText(sample) }, icon('copy', 16), 'Copiar trecho do KML'))));
+}
+
+// atualiza só cor e PON dos elementos que já existem (mesmo nome perto, ou mesma posição)
+async function updateColorsFromKml() {
+  const file = await pickFile('.kml,.kmz');
+  if (!file) return;
+  try {
+    const arc = await readKmlArchive(file);
+    const r = parseKml(arc.text, { snapMeters: 0 });
+    const unresolved = await resolveIconColors(r.elements, arc.zip, arc.base);
+    store.checkpoint();
+    let n = 0;
+    const els = store.project.elements;
+    for (const src of r.elements) {
+      if (!src.props.cor && !src.props.pon) continue;
+      const pos = [src.lng, src.lat];
+      const nm = src.name.trim().toLowerCase();
+      const target = els.find((e) => e.name.trim().toLowerCase() === nm && dist([e.lng, e.lat], pos) < 50) || els.find((e) => dist([e.lng, e.lat], pos) < 2);
+      if (!target) continue;
+      if (src.props.cor) target.props.cor = src.props.cor;
+      if (src.props.pon) target.props.pon = src.props.pon;
+      n++;
+    }
+    store.changed();
+    toast(`${n} elementos atualizados com a cor/PON do KMZ.`, n ? 'info' : 'warn', 6000);
+    setTimeout(() => colorReport(r, unresolved), 400);
+  } catch (err) {
+    toast(`Falha ao ler o arquivo: ${err.message}`, 'error');
   }
 }
 
