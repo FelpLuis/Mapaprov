@@ -6,15 +6,21 @@ import { uid } from './store.js';
 /* global JSZip */
 
 export async function readKmlFile(file) {
+  return (await readKmlArchive(file)).text;
+}
+
+// texto do KML + o zip (para ler os ícones que vêm dentro do KMZ)
+export async function readKmlArchive(file) {
   const name = file.name.toLowerCase();
   if (name.endsWith('.kmz') || name.endsWith('.zip')) {
     const zip = await JSZip.loadAsync(file);
     const entries = Object.values(zip.files).filter((f) => !f.dir && f.name.toLowerCase().endsWith('.kml'));
     if (!entries.length) throw new Error('O KMZ não contém nenhum arquivo .kml.');
     entries.sort((a, b) => (a.name.toLowerCase() === 'doc.kml' ? -1 : b.name.toLowerCase() === 'doc.kml' ? 1 : 0));
-    return entries[0].async('text');
+    const base = entries[0].name.includes('/') ? entries[0].name.replace(/[^/]*$/, '') : '';
+    return { text: await entries[0].async('text'), zip, base };
   }
-  return file.text();
+  return { text: await file.text(), zip: null, base: '' };
 }
 
 const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
@@ -33,17 +39,24 @@ function kmlColorToHex(c) {
   return `#${c.slice(6, 8)}${c.slice(4, 6)}${c.slice(2, 4)}`;
 }
 
+function readStyle(st) {
+  const ls = st.getElementsByTagName('LineStyle')[0];
+  const is = st.getElementsByTagName('IconStyle')[0];
+  const ic = is ? childText(is, 'color').toLowerCase() : '';
+  return {
+    line: ls ? kmlColorToHex(childText(ls, 'color')) : '',
+    icon: is ? (is.getElementsByTagName('href')[0]?.textContent.trim() || '') : '',
+    // cor aplicada ao ícone (branco = sem tingimento)
+    iconColor: ic && ic.length === 8 && ic.slice(2) !== 'ffffff' ? kmlColorToHex(ic) : '',
+  };
+}
+
 function collectStyles(doc) {
   const styles = new Map();
   for (const st of doc.getElementsByTagName('Style')) {
     const id = st.getAttribute('id');
     if (!id) continue;
-    const ls = st.getElementsByTagName('LineStyle')[0];
-    const is = st.getElementsByTagName('IconStyle')[0];
-    styles.set(id, {
-      line: ls ? kmlColorToHex(childText(ls, 'color')) : '',
-      icon: is ? (is.getElementsByTagName('href')[0]?.textContent || '') : '',
-    });
+    styles.set(id, readStyle(st));
   }
   for (const sm of doc.getElementsByTagName('StyleMap')) {
     const id = sm.getAttribute('id');
@@ -119,7 +132,8 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
     const desc = childText(pm, 'description');
     const folder = folderPath(pm);
     const styleId = childText(pm, 'styleUrl').replace(/^#/, '');
-    const style = styles.get(styleId) || {};
+    const inline = [...pm.children].find((c) => c.localName === 'Style');
+    const style = { ...(styles.get(styleId) || {}), ...(inline ? Object.fromEntries(Object.entries(readStyle(inline)).filter(([, v]) => v)) : {}) };
     const ext = extended(pm);
     const hint = `${folder} ${name} ${styleId} ${style.icon || ''} ${Object.values(ext).join(' ')}`;
 
@@ -132,10 +146,16 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
 
     for (const p of points) {
       const kind = classifyPoint(hint);
-      elements.push({
-        id: uid('e'), kind, name: name || nextName(kind), lng: p[0], lat: p[1],
-        props: mergeExt({ ...defaultProps(kind), obs: desc ? stripHtml(desc).slice(0, 2000) : '', kml: { pasta: folder, ...ext } }, ext),
-      });
+      const props = mergeExt({ ...defaultProps(kind), obs: desc ? stripHtml(desc).slice(0, 2000) : '', kml: { pasta: folder, ...ext } }, ext);
+      // PON da caixa: campo do ExtendedData ou pasta com "PON"
+      const ponKey = Object.keys(ext).find((k) => /\bpon\b|^pon|slot/i.test(k));
+      const ponFolder = folder.split(' / ').reverse().find((f) => /\bPON\b/i.test(f));
+      if (ponKey || ponFolder) props.pon = String(ponKey ? ext[ponKey] : ponFolder);
+      const color = style.iconColor || colorFromIconName(style.icon);
+      if (color) props.cor = color;
+      const el = { id: uid('e'), kind, name: name || nextName(kind), lng: p[0], lat: p[1], props };
+      if (!color && style.icon) el._icon = style.icon;
+      elements.push(el);
     }
     for (const coords of lines) {
       const tipo = classifyLine(hint);
@@ -162,6 +182,63 @@ function mergeExt(props, ext, skip = []) {
     props[key] = typeof props[key] === 'number' ? (Number(String(v).replace(',', '.')) || props[key]) : v;
   }
   return props;
+}
+
+// ícones padrão do Google Earth trazem a cor no nome (grn-blank.png, ylw-pushpin.png, red-circle.png…)
+const ICON_NAME_COLORS = [
+  [/(^|[^a-z])(ltblu|lightblue)/, '#7cc7ff'], [/(^|[^a-z])(grn|green|verde)/, '#16a34a'], [/(^|[^a-z])(red|vermelh)/, '#dc2626'],
+  [/(^|[^a-z])(ylw|yellow|amarel)/, '#facc15'], [/(^|[^a-z])(blu|blue|azul)/, '#2563eb'], [/(^|[^a-z])(purple|roxo|violet)/, '#7c3aed'],
+  [/(^|[^a-z])(pink|rosa)/, '#ec4899'], [/(^|[^a-z])(orange|laranja)/, '#f97316'], [/(^|[^a-z])(wht|white|branco)/, '#f8fafc'],
+  [/(^|[^a-z])(brown|marrom)/, '#854d0e'], [/(^|[^a-z])(gray|grey|cinza)/, '#9ca3af'], [/(^|[^a-z])(black|preto)/, '#111827'],
+];
+function colorFromIconName(href) {
+  if (!href) return '';
+  const f = href.toLowerCase().split('/').pop();
+  for (const [re, c] of ICON_NAME_COLORS) if (re.test(f)) return c;
+  return '';
+}
+
+// cor predominante de um ícone PNG/JPG que veio dentro do KMZ (ignora transparente, branco e preto)
+async function dominantColor(blob) {
+  const bmp = await createImageBitmap(blob);
+  const S = 32, cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0, S, S);
+  const d = g.getImageData(0, 0, S, S).data;
+  const bins = new Map();
+  for (let i = 0; i < d.length; i += 4) {
+    const [r, gg, b, a] = [d[i], d[i + 1], d[i + 2], d[i + 3]];
+    if (a < 160) continue;
+    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    if (mx < 40 || (mx - mn) < 40) continue; // preto/branco/cinza (contornos e sombras)
+    const k = `${r >> 5}:${gg >> 5}:${b >> 5}`;
+    const e = bins.get(k) || [0, 0, 0, 0];
+    e[0] += r; e[1] += gg; e[2] += b; e[3]++;
+    bins.set(k, e);
+  }
+  let best = null;
+  for (const e of bins.values()) if (!best || e[3] > best[3]) best = e;
+  if (!best) return '';
+  const hx = (v) => Math.round(v / best[3]).toString(16).padStart(2, '0');
+  return `#${hx(best[0])}${hx(best[1])}${hx(best[2])}`;
+}
+
+// completa a cor dos elementos cujo ícone é uma imagem dentro do KMZ
+export async function resolveIconColors(elements, zip, base = '') {
+  const pending = elements.filter((e) => e._icon);
+  const cache = new Map();
+  for (const e of pending) {
+    const href = e._icon;
+    delete e._icon;
+    if (!zip || /^https?:/i.test(href)) continue;
+    const path = decodeURIComponent(href.replace(/^\.\//, ''));
+    const file = zip.file(base + path) || zip.file(path) || Object.values(zip.files).find((f) => f.name.endsWith(`/${path.split('/').pop()}`));
+    if (!file) continue;
+    if (!cache.has(file.name)) cache.set(file.name, file.async('blob').then(dominantColor).catch(() => ''));
+    const c = await cache.get(file.name);
+    if (c) e.props.cor = c;
+  }
 }
 
 function stripHtml(s) {
@@ -216,11 +293,11 @@ function flatProps(props) {
   return out;
 }
 
-function placemark(name, styleId, props, geomXml) {
+function placemark(name, styleId, props, geomXml, inlineStyle = '') {
   const fp = flatProps(props);
   const descr = fp.length ? `<![CDATA[<table>${fp.map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</table>]]>` : '';
   const ext = fp.map(([k, v]) => `<Data name="${esc(k)}"><value>${esc(v)}</value></Data>`).join('');
-  return `<Placemark><name>${esc(name)}</name><description>${descr}</description><styleUrl>#${styleId}</styleUrl><ExtendedData>${ext}</ExtendedData>${geomXml}</Placemark>`;
+  return `<Placemark><name>${esc(name)}</name><description>${descr}</description><styleUrl>#${styleId}</styleUrl>${inlineStyle}<ExtendedData>${ext}</ExtendedData>${geomXml}</Placemark>`;
 }
 
 export function toKml(project, { cableLength } = {}) {
@@ -237,7 +314,8 @@ export function toKml(project, { cableLength } = {}) {
   for (const k of KIND_ORDER) {
     const els = project.elements.filter((e) => e.kind === k);
     if (!els.length) continue;
-    folders.push(`<Folder><name>${esc(KINDS[k].label)}</name>${els.map((e) => placemark(e.name, `k_${k}`, { tipo: KINDS[k].short, ...e.props }, `<Point><coordinates>${e.lng},${e.lat},0</coordinates></Point>`)).join('')}</Folder>`);
+    folders.push(`<Folder><name>${esc(KINDS[k].label)}</name>${els.map((e) => placemark(e.name, `k_${k}`, { tipo: KINDS[k].short, ...e.props }, `<Point><coordinates>${e.lng},${e.lat},0</coordinates></Point>`,
+      e.props.cor ? `<Style><IconStyle><color>${hexToKml(e.props.cor)}</color><Icon><href>http://maps.google.com/mapfiles/kml/shapes/${icons[k]}.png</href></Icon></IconStyle></Style>` : '')).join('')}</Folder>`);
   }
   for (const [t, def] of Object.entries(CABLE_TYPES)) {
     const cs = project.cables.filter((c) => c.props.tipo === t && c.coords.length >= 2);

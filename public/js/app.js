@@ -2,8 +2,8 @@
 import { CITY, SOURCES, KINDS, KIND_ORDER, CABLE_TYPES, FIBER_COUNTS, SPLITTERS, defaultProps, defaultCableProps, LOSS } from './config.js';
 import { dist, fmtM, lineLength, bboxOf } from './geo.js';
 import { store, uid, emptyProject } from './store.js';
-import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage } from './render.js';
-import { readKmlFile, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
+import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage, elColor, cablePaths3D } from './render.js';
+import { readKmlFile, readKmlArchive, resolveIconColors, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
@@ -24,9 +24,10 @@ const firstRun = !readPrefs(PREFS_KEY) && !oldPrefs;
 const prefs = Object.assign({
   baseMode: 'map', drawerOpen: false, drawerTab: 'layers',
   satellite: false, terrain: false, exaggeration: 1, buildings: true, boundary: true, labels: true, scale3d: 3,
-  photo3dSize: 3, photo3dVisible: true, models: [], google3d: false, googleZ: 0, googleKey: '', mapillaryToken: '', mlyCoverage: true,
+  photo3dSize: 0.35, photo3dVisible: true, models: [], google3d: false, googleZ: 0, googleKey: '', mapillaryToken: '', mlyCoverage: true,
   hiddenKinds: [], hiddenCables: [], autoPoles: true, cableTipo: 'distribuicao', cableFibras: 12, cableLanc: 'aereo', view: null,
 }, readPrefs(PREFS_KEY) || migrated || {});
+if (prefs.photo3dSize > 2) prefs.photo3dSize = 0.35; // antes era em pixels
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } };
 
 // chaves compartilhadas pela equipe: arquivo opcional public/config.json no servidor (fora do git)
@@ -80,7 +81,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true },
   // desempenho: limita a resolução em telas de alta densidade e só suaviza bordas em telas comuns
   pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-  canvasContextAttributes: { antialias: (window.devicePixelRatio || 1) < 1.5, powerPreference: 'high-performance' },
+  canvasContextAttributes: { antialias: true, powerPreference: 'high-performance' },
   fadeDuration: 120,
   refreshExpiredTiles: false,
 });
@@ -138,16 +139,17 @@ map.on('load', () => {
   map.addLayer({ id: 'points', type: 'circle', source: 'points',
     paint: {
       'circle-color': ['case', ['==', ['get', 'kind'], 'poste'], '#cbd5e1', ['get', 'color']],
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, ['match', ['get', 'kind'], 'poste', 1.4, 2], 18, ['match', ['get', 'kind'], 'poste', 4.5, 3]],
-      'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', '#140058'],
-      'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 3, 1.2],
+      // de longe: pontos coloridos limpos (os pinos só aparecem a partir do zoom 15)
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'poste', 1.2, 'cliente', 2, 3.2], 15, ['match', ['get', 'kind'], 'poste', 2.2, 'cliente', 3, 4.5], 18, ['match', ['get', 'kind'], 'poste', 4.5, 3]],
+      'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], '#00ceff', ['==', ['get', 'kind'], 'poste'], '#140058', '#ffffff'],
+      'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 3, ['==', ['get', 'kind'], 'poste'], 1, 1.4],
       'circle-pitch-alignment': 'map',
     } });
-  map.addLayer({ id: 'markers', type: 'symbol', source: 'points', filter: ['!=', ['get', 'kind'], 'poste'],
+  map.addLayer({ id: 'markers', type: 'symbol', source: 'points', minzoom: 15, filter: ['!=', ['get', 'kind'], 'poste'],
     layout: {
-      'icon-image': ['case', ['==', ['get', 'sel'], 1], ['concat', 'mk-', ['get', 'kind'], '-sel'], ['concat', 'mk-', ['get', 'kind']]],
+      'icon-image': ['get', 'icon'],
       'icon-anchor': 'bottom',
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 12, ['match', ['get', 'kind'], 'cliente', 0.4, 0.55], 16, ['match', ['get', 'kind'], 'cliente', 0.6, 0.8], 19, ['match', ['get', 'kind'], 'cliente', 0.8, 1]],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 15, ['match', ['get', 'kind'], 'cliente', 0.45, 'marcador', 0.45, 0.6], 17, ['match', ['get', 'kind'], 'cliente', 0.6, 'marcador', 0.6, 0.8], 19, ['match', ['get', 'kind'], 'cliente', 0.75, 'marcador', 0.7, 1]],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
       'symbol-sort-key': ['case', ['==', ['get', 'sel'], 1], 2, ['==', ['get', 'kind'], 'cliente'], 0, 1],
@@ -180,6 +182,14 @@ map.on('load', () => {
   updateStatus();
   if (!state.basemapOk) toast('Mapa base vetorial indisponível — usando imagem de satélite.', 'warn', 6000);
   if (prefs.google3d) applyGoogleMode();
+  ensureDeck(map).then(() => {
+    state.deckReady = true;
+    // a linha no chão dos cabos aéreos vira sombra de perto (o cabo de verdade está no alto, em 3D)
+    const fade = (full, faint) => ['interpolate', ['linear'], ['zoom'], CABLE3D_ZOOM - 0.3, full, CABLE3D_ZOOM, faint];
+    map.setPaintProperty('cable-line', 'line-opacity', fade(1, 0.28));
+    map.setPaintProperty('cable-casing', 'line-opacity', fade(0.55, 0.12));
+    refreshMap();
+  }).catch(() => { /* sem deck.gl: fica só a linha no chão */ });
   if (allModels().length) drawModels().catch((err) => toast(`Modelos 3D: ${err.message}`, 'error'));
   hideLoading();
   // primeira visita: chega voando até Cubatão, como no Google Earth
@@ -249,8 +259,12 @@ function markerImage(color, label, selected) {
   g.bezierCurveTo(cx + R, cy + 8 * r, cx + 3 * r, H - 12 * r, cx, H - 3.5 * r);
   g.closePath();
   g.fillStyle = color; g.fill();
-  g.lineWidth = (selected ? 3.2 : 2) * r; g.strokeStyle = selected ? '#00ceff' : '#ffffff'; g.stroke();
-  g.fillStyle = '#ffffff'; g.strokeStyle = '#ffffff';
+  // cores claras (amarelo, branco, aqua…) usam texto e borda escuros para continuar legíveis
+  const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) / 255);
+  const light = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.62;
+  const ink = light ? '#140058' : '#ffffff';
+  g.lineWidth = (selected ? 3.2 : 2) * r; g.strokeStyle = selected ? '#00ceff' : ink; g.stroke();
+  g.fillStyle = ink; g.strokeStyle = ink;
   if (label === 'house') {
     g.lineWidth = 2 * r; g.lineJoin = 'round';
     g.beginPath(); g.moveTo(cx - 6 * r, cy); g.lineTo(cx, cy - 6 * r); g.lineTo(cx + 6 * r, cy); g.stroke();
@@ -264,6 +278,12 @@ function markerImage(color, label, selected) {
   }
   return { width: W, height: H, data: new Uint8Array(g.getImageData(0, 0, W, H).data.buffer) };
 }
+// pinos de qualquer cor (ex.: CTO na cor da sua PON) são desenhados na hora em que o mapa pede: mk-<tipo>-<rrggbb>[-s]
+map.on('styleimagemissing', (e) => {
+  const m = /^mk-([a-z]+)-([0-9a-f]{6})(-s)?$/.exec(e.id);
+  if (!m || !MARK[m[1]] || map.hasImage(e.id)) return;
+  map.addImage(e.id, markerImage(`#${m[2]}`, MARK[m[1]], !!m[3]), { pixelRatio: 2 });
+});
 function addMarkerImages() {
   for (const [k, label] of Object.entries(MARK)) {
     const color = KINDS[k].color;
@@ -408,7 +428,7 @@ const photo3d = { clouds: [], points: 0, photos: 0, busy: false, status: '' };
 function drawPhoto3D() {
   if (!photo3d.clouds.length || !prefs.photo3dVisible) { replaceDeckLayers('photo3d-', []); return; }
   ensureDeck(map).then((deck) => {
-    replaceDeckLayers('photo3d-', cloudLayers(deck, photo3d.clouds, { pointSize: Number(prefs.photo3dSize) || 3, beforeId: 'cable-casing' }));
+    replaceDeckLayers('photo3d-', cloudLayers(deck, photo3d.clouds, { pointSize: Number(prefs.photo3dSize) || 0.35, elevation: terrainElev(), beforeId: 'cable-casing' }));
   });
 }
 
@@ -431,7 +451,6 @@ async function buildPhoto3D(bounds) {
     photo3d.clouds = r.clouds; photo3d.points = r.points; photo3d.photos = r.photos;
     prefs.photo3dVisible = true; savePrefs();
     drawPhoto3D();
-    if (prefs.terrain) toast('Dica: desligue o relevo (modo Satélite) para o 3D das fotos ficar alinhado ao chão.', 'info', 6000);
     setStatus(r.points ? `${r.points.toLocaleString('pt-BR')} pontos 3D de ${r.photos.toLocaleString('pt-BR')} fotos` : 'Nenhuma reconstrução 3D disponível nesta área.');
     if (r.points && map.getPitch() < 45) map.easeTo({ pitch: 60, duration: 800 });
     if (!r.points) toast('O Mapillary ainda não tem reconstrução 3D nesta área. Fotografar as ruas com o app do Mapillary cria novas.', 'warn', 8000);
@@ -486,6 +505,8 @@ function syncModeButtons() { renderTabSoon(); }
 function applyTerrain() {
   if (prefs.terrain) map.setTerrain({ source: 'dem', exaggeration: Number(prefs.exaggeration) || 1 });
   else map.setTerrain(null);
+  elevKey = '';
+  setTimeout(() => { drawCables3D(); if (photo3d.clouds.length) drawPhoto3D(); }, 50);
   if (map.getLayer('hillshade')) map.setLayoutProperty('hillshade', 'visibility', prefs.terrain ? 'visible' : 'none');
 }
 
@@ -533,6 +554,7 @@ function refreshMap(light = false) {
     map.getSource('points').setData(buildPoints(vp, state.sel));
     map.getSource('cables').setData(buildCableLines(vp, state.sel));
     if (!onlyLight) {
+      drawCables3D(vp);
       map.getSource('net3d').setData(build3D(vp, state.sel, Number(prefs.scale3d) || 3, googleActive() ? Number(prefs.googleZ) || 0 : 0));
       const rk = store.project.refs.map((r) => `${r.id}:${r.visible}:${r.color}:${r.geojson.features.length}`).join('|');
       if (rk !== refsKey) { refsKey = rk; map.getSource('refs').setData(buildRefs(store.project)); }
@@ -541,6 +563,35 @@ function refreshMap(light = false) {
     refreshHandles();
   });
 }
+
+// cabos aéreos em 3D (linhas suaves do deck.gl); a linha no chão vira só uma sombra quando o 3D aparece
+const CABLE3D_ZOOM = 15.5;
+const terrainElev = () => (prefs.terrain && !googleActive() ? (lng, lat) => map.queryTerrainElevation([lng, lat]) || 0 : null);
+function drawCables3D(vp = visibleProject()) {
+  if (!state.deckReady) return;
+  const data = cablePaths3D(vp, state.sel, { elev: terrainElev(), zAdd: googleActive() ? Number(prefs.googleZ) || 0 : 0 });
+  replaceDeckLayers('cables3d-', [new window.deck.PathLayer({
+    id: 'cables3d', data, beforeId: 'points',
+    getPath: (d) => d.path, getColor: (d) => d.color, getWidth: (d) => d.width,
+    widthUnits: 'pixels', widthMinPixels: 1.5, capRounded: true, jointRounded: true, billboard: true,
+    visible: map.getZoom() >= CABLE3D_ZOOM,
+  })]);
+}
+let cable3dShown = null;
+map.on('zoomend', () => {
+  const show = map.getZoom() >= CABLE3D_ZOOM;
+  if (show !== cable3dShown) { cable3dShown = show; drawCables3D(); }
+});
+// com relevo, a altura do terreno só fica conhecida depois que os blocos de relevo carregam
+let elevKey = '';
+map.on('idle', () => {
+  if (!prefs.terrain || !state.deckReady) return;
+  const k = `${map.getCenter().lng.toFixed(4)}:${map.getCenter().lat.toFixed(4)}:${map.getZoom().toFixed(1)}`;
+  if (k === elevKey) return;
+  elevKey = k;
+  drawCables3D();
+  if (photo3d.clouds.length) drawPhoto3D();
+});
 
 let tabTimer = null;
 function renderTabSoon() { clearTimeout(tabTimer); tabTimer = setTimeout(renderTab, 180); }
@@ -1027,7 +1078,7 @@ function renderProps() {
   document.body.classList.add('props-open');
   if (s.type === 'el') {
     const e = store.el(s.id);
-    propsDot.style.background = KINDS[e?.kind]?.color || '#fff';
+    propsDot.style.background = e ? elColor(e) : '#fff';
     renderElementProps(e);
   } else {
     const c = store.cable(s.id);
@@ -1047,6 +1098,19 @@ function renderElementProps(e) {
       store.checkpoint(); e.kind = v; e.props = { ...defaultProps(v), ...e.props }; store.changed();
     })),
   ];
+  if (e.kind !== 'poste') {
+    const colorInp = h('input', { type: 'color', value: elColor(e) });
+    colorInp.addEventListener('change', () => { store.checkpoint(); P.cor = colorInp.value; store.changed('props'); });
+    const samePon = P.pon ? store.project.elements.filter((x) => x !== e && x.props.pon === P.pon) : [];
+    parts.push(h('div', { class: 'grid2' },
+      ['cto', 'ceo', 'pop', 'cliente'].includes(e.kind) ? field('PON', bindInput(P, 'pon'), 'ex.: OLT1 0/1/3') : h('span'),
+      field('Cor no mapa', h('div', { class: 'row' }, colorInp,
+        P.cor ? h('button', { class: 'btn xs', title: 'Voltar à cor padrão do tipo', onclick: () => { store.checkpoint(); delete P.cor; store.changed('props'); } }, 'padrão') : null))),
+    samePon.length ? h('button', { class: 'btn xs', style: { marginBottom: '12px' }, onclick: () => {
+      store.checkpoint(); for (const x of samePon) x.props.cor = elColor(e); store.changed();
+      toast(`Cor aplicada a ${samePon.length} elementos da PON ${P.pon}.`);
+    } }, `Aplicar esta cor às outras ${samePon.length} caixas da PON ${P.pon}`) : null);
+  }
   if (e.kind === 'pop') parts.push(h('div', { class: 'grid2' }, field('OLT', bindInput(P, 'olt')), field('PON / slot', bindInput(P, 'pon'))), field('Potência Tx (dBm)', bindInput(P, 'potenciaTx', { type: 'number', num: true })), field('Endereço', bindInput(P, 'endereco')));
   if (e.kind === 'cto') {
     const u = ctoUsage(store.project, e);
@@ -1330,7 +1394,7 @@ function layersPanel() {
       h('p', { id: 'photo3d-status', class: 'muted', style: { marginTop: '8px' } }, photo3d.status || ''),
       photo3d.clouds.length ? h('div', null,
         check('Mostrar o 3D das fotos', prefs.photo3dVisible, (v2) => { prefs.photo3dVisible = v2; savePrefs(); drawPhoto3D(); }),
-        field('Tamanho dos pontos', h('input', { type: 'range', min: 1, max: 8, step: 0.5, value: prefs.photo3dSize, oninput: (e) => { prefs.photo3dSize = Number(e.target.value); savePrefs(); drawPhoto3D(); } })),
+        field('Tamanho dos pontos (metros)', h('input', { type: 'range', min: 0.1, max: 1.5, step: 0.05, value: prefs.photo3dSize, oninput: (e) => { prefs.photo3dSize = Number(e.target.value); savePrefs(); drawPhoto3D(); } })),
         h('button', { class: 'btn xs', onclick: clearPhoto3D }, 'Limpar')) : null),
     h('h4', null, 'Modelos 3D próprios (drone / WebODM)'),
     ...allModels().map((m) => h('div', { class: 'row' },
@@ -1564,7 +1628,7 @@ function itemRows(list, depth, groupId, describe) {
   const lim = treeLimit[groupId] || 200;
   const rows = list.slice(0, lim).flatMap((o) => {
     const d = describe(o);
-    return treeRow({ id: o.id, depth, label: d.label, checked: !o.hidden,
+    return treeRow({ id: o.id, depth, label: d.label, color: d.color, checked: !o.hidden,
       onCheck: (on) => { o.hidden = !on; store.changed(); },
       sel: state.sel?.id === o.id,
       onClick: () => { select_(d.sel); easeIfOff(d.sel); },
@@ -1592,7 +1656,7 @@ function placesPanel() {
     if (!all.length || (q && !els.length)) return [];
     return treeRow({ id: `k:${k}`, depth, folder: true, label: KINDS[k].label, color: KINDS[k].color, count: els.length,
       checked: !prefs.hiddenKinds.includes(k), onCheck: (on) => toggleIn('hiddenKinds', k, on),
-      children: () => itemRows(els, depth + 1, `k:${k}`, (e) => ({ label: e.kind === 'cto' ? `${e.name}  ·  ${ctoUsage(p, e).usadas}/${e.props.portas}` : e.name, sel: { type: 'el', id: e.id } })) });
+      children: () => itemRows(els, depth + 1, `k:${k}`, (e) => ({ label: e.kind === 'cto' ? `${e.name}  ·  ${ctoUsage(p, e).usadas}/${e.props.portas}${e.props.pon ? `  ·  ${/^pon/i.test(e.props.pon) ? e.props.pon : `PON ${e.props.pon}`}` : ''}` : e.name, color: e.props.cor ? elColor(e) : null, sel: { type: 'el', id: e.id } })) });
   });
   const cableRows = (depth) => Object.entries(CABLE_TYPES).flatMap(([t, d]) => {
     const all = p.cables.filter((c) => c.props.tipo === t);
@@ -1679,8 +1743,9 @@ async function importKml(replace) {
   const file = await pickFile('.kml,.kmz,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz');
   if (!file) return;
   try {
-    const text = await readKmlFile(file);
-    const r = parseKml(text);
+    const arc = await readKmlArchive(file);
+    const r = parseKml(arc.text);
+    await resolveIconColors(r.elements, arc.zip, arc.base);
     if (!r.elements.length && !r.cables.length && !r.refFeatures.length) { toast('Nenhum elemento encontrado no arquivo.', 'warn'); return; }
     store.checkpoint();
     const p = replace ? { ...emptyProject(file.name.replace(/\.(kmz|kml)$/i, '')), refs: [], overlays: store.project.overlays } : store.project;

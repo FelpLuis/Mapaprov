@@ -50,6 +50,10 @@ Site 100% estático (HTML + JavaScript), sem banco de dados e sem build: basta s
   Os itens são classificados pelo nome/pasta (CTO, CEO, POP/OLT, poste, reserva, cliente, drop, backbone, “12FO”…),
   campos do ExtendedData com o mesmo nome (ex.: `portas`, `modelo`) são aproveitados e os vértices dos cabos a até 3 m
   de um elemento são ligados a ele.
+- **Cores do KMZ**: cada CTO/CEO mantém a cor do ícone do KMZ (ex.: a cor da PON). A cor é lida do estilo do ícone,
+  do nome do ícone padrão do Google (`grn-blank.png`, `ylw-pushpin.png`…) ou da própria imagem PNG dentro do KMZ.
+  A PON vem do campo `PON` dos dados ou da pasta com "PON" no nome; no painel da caixa dá para trocar a cor e aplicá-la
+  às outras caixas da mesma PON. A exportação em KMZ grava essas cores.
 - **Exportar**: KMZ/KML organizado em pastas por tipo (abre no Google Earth e pode ser importado no Fiber Docs) e GeoJSON.
 
 > A leitura é feita a partir do arquivo exportado: o Fiber Docs fica atrás do login do IXC e não foi acessado
