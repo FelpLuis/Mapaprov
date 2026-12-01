@@ -48,6 +48,8 @@ function readStyle(st) {
     icon: is ? (is.getElementsByTagName('href')[0]?.textContent.trim() || '') : '',
     // cor aplicada ao ícone (branco = sem tingimento)
     iconColor: ic && ic.length === 8 && ic.slice(2) !== 'ffffff' ? kmlColorToHex(ic) : '',
+    // alguns sistemas pintam o rótulo em vez do ícone
+    labelColor: (() => { const l = st.getElementsByTagName('LabelStyle')[0]; const c = l ? childText(l, 'color').toLowerCase() : ''; return c.length === 8 && c.slice(2) !== 'ffffff' ? kmlColorToHex(c) : ''; })(),
   };
 }
 
@@ -123,7 +125,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   if (doc.getElementsByTagName('parsererror').length) throw new Error('Arquivo KML inválido.');
   const styles = collectStyles(doc);
-  const elements = [], cables = [], refFeatures = [];
+  const elements = [], cables = [], refFeatures = [], samples = [];
   const counters = {};
   const nextName = (k) => { counters[k] = (counters[k] || 0) + 1; return `${KINDS[k]?.short || 'Cabo'}-${String(counters[k]).padStart(2, '0')}`; };
 
@@ -151,10 +153,11 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
       const ponKey = Object.keys(ext).find((k) => /\bpon\b|^pon|slot/i.test(k));
       const ponFolder = folder.split(' / ').reverse().find((f) => /\bPON\b/i.test(f));
       if (ponKey || ponFolder) props.pon = String(ponKey ? ext[ponKey] : ponFolder);
-      const color = style.iconColor || colorFromIconName(style.icon);
+      const color = style.iconColor || colorFromData(ext, desc) || colorFromIconName(style.icon) || style.labelColor;
       if (color) props.cor = color;
       const el = { id: uid('e'), kind, name: name || nextName(kind), lng: p[0], lat: p[1], props };
       if (!color && style.icon) el._icon = style.icon;
+      if (!color && samples.length < 2) samples.push(sampleXml(doc, pm, styleId));
       elements.push(el);
     }
     for (const coords of lines) {
@@ -170,7 +173,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
   }
 
   snapCables(cables, elements, snapMeters);
-  return { elements, cables, refFeatures };
+  return { elements, cables, refFeatures, samples };
 }
 
 // copia campos do ExtendedData com o mesmo nome das propriedades (ex.: portas, modelo, altura)
@@ -190,11 +193,37 @@ const ICON_NAME_COLORS = [
   [/(^|[^a-z])(ylw|yellow|amarel)/, '#facc15'], [/(^|[^a-z])(blu|blue|azul)/, '#2563eb'], [/(^|[^a-z])(purple|roxo|violet)/, '#7c3aed'],
   [/(^|[^a-z])(pink|rosa)/, '#ec4899'], [/(^|[^a-z])(orange|laranja)/, '#f97316'], [/(^|[^a-z])(wht|white|branco)/, '#f8fafc'],
   [/(^|[^a-z])(brown|marrom)/, '#854d0e'], [/(^|[^a-z])(gray|grey|cinza)/, '#9ca3af'], [/(^|[^a-z])(black|preto)/, '#111827'],
+  [/(^|[^a-z])(violeta)/, '#7c3aed'], [/(^|[^a-z])(aqua|turquesa|ciano|cyan)/, '#2dd4bf'],
 ];
+const hexIn = (txt) => {
+  const m = /(?:^|[^0-9a-f])#?([0-9a-f]{6})(?![0-9a-f])/i.exec(txt || '');
+  return m ? `#${m[1].toLowerCase()}` : '';
+};
+// ícone com a cor no endereço: nome do arquivo (grn-blank.png, cto_azul.png, cto_ff0000.png) ou parâmetro (?cor=FF0000)
 function colorFromIconName(href) {
   if (!href) return '';
-  const f = href.toLowerCase().split('/').pop();
-  for (const [re, c] of ICON_NAME_COLORS) if (re.test(f)) return c;
+  const h = decodeURIComponent(href).toLowerCase();
+  const q = /[?&](?:cor|color|colour|c|fill)=#?([0-9a-f]{6})\b/.exec(h);
+  if (q) return `#${q[1]}`;
+  const f = h.split('?')[0].split('/').pop();
+  const hx = hexIn(f.replace(/\.(png|jpe?g|gif|svg|webp)$/, ''));
+  if (hx) return hx;
+  for (const [re, c] of ICON_NAME_COLORS) if (re.test(f) || re.test(h.split('?')[1] || '')) return c;
+  return '';
+}
+// cor informada nos dados do ponto (ExtendedData "cor", "cor_pon"… ou "Cor: Azul" na descrição)
+function colorFromData(ext, desc) {
+  for (const [k, v] of Object.entries(ext || {})) {
+    if (!/cor|color/i.test(k)) continue;
+    const c = hexIn(v) || colorFromName(v);
+    if (c) return c;
+  }
+  const m = /\bcor(?:\s+da\s+pon)?\s*[:=]\s*([#\wÀ-ú]+)/i.exec(stripHtml(desc || ''));
+  return m ? (hexIn(m[1]) || colorFromName(m[1])) : '';
+}
+function colorFromName(v) {
+  const t = ` ${String(v || '').toLowerCase()} `;
+  for (const [re, c] of ICON_NAME_COLORS) if (re.test(t)) return c;
   return '';
 }
 
@@ -225,20 +254,44 @@ async function dominantColor(blob) {
 }
 
 // completa a cor dos elementos cujo ícone é uma imagem dentro do KMZ
+// devolve os ícones que ficaram sem cor (para diagnóstico)
 export async function resolveIconColors(elements, zip, base = '') {
   const pending = elements.filter((e) => e._icon);
   const cache = new Map();
+  const unresolved = new Map();
   for (const e of pending) {
     const href = e._icon;
     delete e._icon;
-    if (!zip || /^https?:/i.test(href)) continue;
-    const path = decodeURIComponent(href.replace(/^\.\//, ''));
-    const file = zip.file(base + path) || zip.file(path) || Object.values(zip.files).find((f) => f.name.endsWith(`/${path.split('/').pop()}`));
-    if (!file) continue;
-    if (!cache.has(file.name)) cache.set(file.name, file.async('blob').then(dominantColor).catch(() => ''));
-    const c = await cache.get(file.name);
+    let c = '';
+    if (zip && !/^https?:/i.test(href)) {
+      const path = decodeURIComponent(href.replace(/^\.\//, ''));
+      const file = zip.file(base + path) || zip.file(path) || Object.values(zip.files).find((f) => f.name.endsWith(`/${path.split('/').pop()}`));
+      if (file) {
+        if (!cache.has(file.name)) cache.set(file.name, file.async('blob').then(dominantColor).catch(() => ''));
+        c = await cache.get(file.name);
+      }
+    }
     if (c) e.props.cor = c;
+    else unresolved.set(href, (unresolved.get(href) || 0) + 1);
   }
+  return unresolved;
+}
+
+// trecho do KML de um ponto sem cor (com o estilo que ele usa), para diagnóstico
+function sampleXml(doc, pm, styleId) {
+  const ser = new XMLSerializer();
+  const parts = [ser.serializeToString(pm)];
+  const seen = new Set();
+  const addStyle = (id) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const st = [...doc.getElementsByTagName('Style'), ...doc.getElementsByTagName('StyleMap')].find((x) => x.getAttribute('id') === id);
+    if (!st) return;
+    parts.push(ser.serializeToString(st));
+    for (const u of st.getElementsByTagName('styleUrl')) addStyle(u.textContent.trim().replace(/^#/, ''));
+  };
+  addStyle(styleId);
+  return parts.join('\n').replace(/\s+xmlns="[^"]*"/g, '').slice(0, 4000);
 }
 
 function stripHtml(s) {
