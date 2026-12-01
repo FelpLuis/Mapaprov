@@ -16,28 +16,75 @@ async function inflate(buf) {
 
 function percentile(sorted, p) { return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0; }
 
+// centro da câmera de cada foto (OpenSfM: rotação em eixo-ângulo e translação; C = -Rᵀ·t)
+function cameraCenters(shots) {
+  const out = [];
+  for (const sh of Object.values(shots || {})) {
+    const r = sh.rotation, t = sh.translation;
+    if (!r || !t) continue;
+    const th = Math.hypot(r[0], r[1], r[2]);
+    let R;
+    if (th < 1e-9) R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    else {
+      const [x, y, z] = [r[0] / th, r[1] / th, r[2] / th], c = Math.cos(th), s = Math.sin(th), C = 1 - c;
+      R = [c + x * x * C, x * y * C - z * s, x * z * C + y * s,
+        y * x * C + z * s, c + y * y * C, y * z * C - x * s,
+        z * x * C - y * s, z * y * C + x * s, c + z * z * C];
+    }
+    // Rᵀ·t
+    out.push([-(R[0] * t[0] + R[3] * t[1] + R[6] * t[2]), -(R[1] * t[0] + R[4] * t[1] + R[7] * t[2]), -(R[2] * t[0] + R[5] * t[1] + R[8] * t[2])]);
+  }
+  return out;
+}
+
 // uma reconstrução OpenSfM -> { origin:[lng,lat], positions(Float32Array xyz em metros), colors(Uint8Array rgb), count }
+// limpeza: só pontos perto das câmeras, entre o chão e 30 m, e com vizinhos (remove pontos soltos/ruído)
 function toCloud(rec) {
   const ref = rec.reference_lla;
   const pts = Object.values(rec.points || {});
   if (!ref || !pts.length) return null;
-  const zs = pts.map((p) => p.coordinates[2]).sort((a, b) => a - b);
-  // chão estimado = 5% mais baixos; descarta ruído muito abaixo do chão ou muito alto (céu)
-  const ground = percentile(zs, 0.05);
-  const positions = new Float32Array(pts.length * 3);
-  const colors = new Uint8Array(pts.length * 3);
-  let n = 0;
+  const cams = cameraCenters(rec.shots);
+  let ground;
+  if (cams.length) {
+    const cz = cams.map((c) => c[2]).sort((a, b) => a - b);
+    ground = percentile(cz, 0.5) - 2.0; // câmera a ~2 m do chão (carro/pedestre)
+  } else {
+    ground = percentile(pts.map((p) => p.coordinates[2]).sort((a, b) => a - b), 0.05);
+  }
+  // grade das câmeras (10 m) para descartar pontos longe das fotos (pouco precisos)
+  const camGrid = new Set(cams.map((c) => `${Math.floor(c[0] / 10)}:${Math.floor(c[1] / 10)}`));
+  const nearCam = (x, y) => {
+    if (!cams.length) return true;
+    const gx = Math.floor(x / 10), gy = Math.floor(y / 10);
+    for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) if (camGrid.has(`${gx + dx}:${gy + dy}`)) return true;
+    return false;
+  };
+  const kept = [];
   for (const p of pts) {
     const [x, y, z] = p.coordinates;
-    const h = z - ground;
-    if (h < -1.5 || h > 60) continue;
-    positions[n * 3] = x; positions[n * 3 + 1] = y; positions[n * 3 + 2] = Math.max(0, h);
-    const c = p.color || [200, 200, 200];
-    // o formato traz cores 0–255 (alguns exportadores usam 0–1)
+    const hgt = z - ground;
+    if (hgt < -0.6 || hgt > 30 || !nearCam(x, y)) continue;
+    kept.push([x, y, hgt, p.color || [200, 200, 200]]);
+  }
+  // densidade: cada ponto precisa de pelo menos 3 vizinhos num cubo de ~1,2 m
+  const V = 0.6, cell = new Map();
+  const key = (x, y, z) => `${Math.floor(x / V)}:${Math.floor(y / V)}:${Math.floor(z / V)}`;
+  for (const q of kept) { const k = key(q[0], q[1], q[2]); cell.set(k, (cell.get(k) || 0) + 1); }
+  const positions = new Float32Array(kept.length * 3);
+  const colors = new Uint8Array(kept.length * 3);
+  let n = 0;
+  for (const q of kept) {
+    const ix = Math.floor(q[0] / V), iy = Math.floor(q[1] / V), iz = Math.floor(q[2] / V);
+    let nb = -1;
+    for (let dx = -1; dx <= 1 && nb < 3; dx++) for (let dy = -1; dy <= 1 && nb < 3; dy++) for (let dz = -1; dz <= 1 && nb < 3; dz++) nb += cell.get(`${ix + dx}:${iy + dy}:${iz + dz}`) || 0;
+    if (nb < 3) continue;
+    positions[n * 3] = q[0]; positions[n * 3 + 1] = q[1]; positions[n * 3 + 2] = Math.max(0, q[2]);
+    const c = q[3];
     const k = c[0] <= 1 && c[1] <= 1 && c[2] <= 1 ? 255 : 1;
     colors[n * 3] = c[0] * k; colors[n * 3 + 1] = c[1] * k; colors[n * 3 + 2] = c[2] * k;
     n++;
   }
+  if (!n) return null;
   return { origin: [ref.longitude, ref.latitude], positions: positions.subarray(0, n * 3), colors: colors.subarray(0, n * 3), count: n };
 }
 
@@ -97,15 +144,17 @@ export async function loadPhotoClouds(token, bounds, { onProgress, maxClusters =
   return { clouds, points: clouds.reduce((t, c) => t + c.count, 0), photos };
 }
 
-export function cloudLayers(deck, clouds, { pointSize = 3, zOffset = 0, beforeId } = {}) {
+// pontos com tamanho em METROS: de perto formam superfícies; de longe somem em vez de virar "poeira" de pixels.
+// elevation(lng, lat) devolve a altura do terreno (quando o relevo 3D está ligado) para os pontos não ficarem enterrados.
+export function cloudLayers(deck, clouds, { pointSize = 0.35, elevation, beforeId } = {}) {
   return clouds.map((c, i) => new deck.PointCloudLayer({
     id: `photo3d-${i}`,
     beforeId,
     coordinateSystem: deck.COORDINATE_SYSTEM.METER_OFFSETS,
-    coordinateOrigin: [c.origin[0], c.origin[1], zOffset],
+    coordinateOrigin: [c.origin[0], c.origin[1], elevation ? elevation(c.origin[0], c.origin[1]) : 0],
     data: { length: c.count, attributes: { getPosition: { value: c.positions, size: 3 }, getColor: { value: c.colors, size: 3 } } },
     pointSize,
-    sizeUnits: 'pixels',
+    sizeUnits: 'meters',
     material: false,
   }));
 }

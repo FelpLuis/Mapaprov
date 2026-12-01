@@ -8,6 +8,14 @@ export function cableColor(c) {
   return c.props.cor || (CABLE_TYPES[c.props.tipo] || CABLE_TYPES.distribuicao).color;
 }
 
+// cor do elemento: a do KMZ (ex.: cor da PON da CTO) ou a padrão do tipo
+export function elColor(e) {
+  const c = (e.props?.cor || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(c)) return c;
+  if (/^#[0-9a-f]{3}$/.test(c)) return `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`;
+  return (KINDS[e.kind] || KINDS.marcador).color.toLowerCase();
+}
+
 export function ctoUsage(project, el) {
   const drops = project.cables.filter((c) => c.props.tipo === 'drop' && c.nodes.includes(el.id)).length;
   return { usadas: drops, total: Number(el.props.portas) || 0 };
@@ -29,7 +37,8 @@ export function buildPoints(project, sel) {
     type: 'FeatureCollection',
     features: project.elements.map((e) => feat({ type: 'Point', coordinates: [e.lng, e.lat] }, {
       ref: e.id, rtype: 'el', kind: e.kind, name: elementLabel(project, e),
-      color: (KINDS[e.kind] || KINDS.marcador).color, sel: sel?.id === e.id ? 1 : 0,
+      color: elColor(e), sel: sel?.id === e.id ? 1 : 0,
+      icon: `mk-${e.kind}-${elColor(e).slice(1)}${sel?.id === e.id ? '-s' : ''}`,
     })),
   };
 }
@@ -47,11 +56,9 @@ export function buildCableLines(project, sel) {
 // alturas reais em metros; "s" exagera a espessura dos objetos pequenos para ficarem visíveis
 export function build3D(project, sel, s = 3, z = 0) {
   const out = [];
-  const byId = new Map(project.elements.map((e) => [e.id, e]));
-
   for (const e of project.elements) {
     const p = [e.lng, e.lat];
-    const color = sel?.id === e.id ? SEL : (KINDS[e.kind] || KINDS.marcador).color;
+    const color = sel?.id === e.id ? SEL : e.kind === 'poste' ? (KINDS.poste.color) : elColor(e);
     const P = { ref: e.id, rtype: 'el', color };
     switch (e.kind) {
       case 'poste': {
@@ -72,38 +79,52 @@ export function build3D(project, sel, s = 3, z = 0) {
     }
   }
 
+  // cabos subterrâneos: faixa rente ao chão; os aéreos são desenhados como linhas 3D suaves (cablePaths3D)
   for (const c of project.cables) {
-    if (c.coords.length < 2) continue;
+    if (c.coords.length < 2 || c.props.lancamento !== 'subterraneo') continue;
     const color = sel?.id === c.id ? SEL : cableColor(c);
-    const P = { ref: c.id, rtype: 'cable', color };
-    const aerial = c.props.lancamento !== 'subterraneo';
     const w = (c.props.tipo === 'backbone' ? 0.16 : c.props.tipo === 'drop' ? 0.08 : 0.12) * s;
-    if (!aerial) {
-      for (let i = 1; i < c.coords.length; i++) out.push(poly(band(c.coords[i - 1], c.coords[i], w * 1.5), { ...P, base: 0, top: 0.08 }));
-      continue;
-    }
+    for (let i = 1; i < c.coords.length; i++) out.push(poly(band(c.coords[i - 1], c.coords[i], w * 1.5), { ref: c.id, rtype: 'cable', color, base: 0, top: 0.08 }));
+  }
+  if (z) for (const f of out) { f.properties.base = Math.max(0, f.properties.base + z); f.properties.top = Math.max(0.05, f.properties.top + z); }
+  return { type: 'FeatureCollection', features: out };
+}
+
+const hexRgb = (hex) => { const c = hex.replace('#', ''); return [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)]; };
+
+/**
+ * Cabos aéreos em 3D: caminho [lng, lat, altura] com catenária entre os postes.
+ * elev(lng, lat) = altura do terreno (relevo ligado) para o cabo acompanhar o chão.
+ */
+export function cablePaths3D(project, sel, { elev = null, zAdd = 0 } = {}) {
+  const byId = new Map(project.elements.map((e) => [e.id, e]));
+  const out = [];
+  for (const c of project.cables) {
+    if (c.coords.length < 2 || c.props.lancamento === 'subterraneo') continue;
     const alt = Number(c.props.altura) || 6.8;
     const hAt = (i) => {
       const el = byId.get(c.nodes[i]);
       if (!el || el.kind === 'poste' || el.kind === 'reserva') return alt;
       return KINDS[el.kind]?.h || alt;
     };
-    const thick = 0.1 * s;
+    const path = [];
     for (let i = 1; i < c.coords.length; i++) {
       const a = c.coords[i - 1], b = c.coords[i];
       const span = dist(a, b);
       const ha = hAt(i - 1), hb = hAt(i);
       const sag = Math.min(0.7, span * 0.012);
-      const n = Math.max(1, Math.min(8, Math.ceil(span / 5)));
-      for (let k = 0; k < n; k++) {
-        const t0 = k / n, t1 = (k + 1) / n, tm = (t0 + t1) / 2;
-        const h = ha + (hb - ha) * tm - sag * 4 * tm * (1 - tm);
-        out.push(poly(band(lerp(a, b, t0), lerp(a, b, t1), w), { ...P, base: h - thick / 2, top: h + thick / 2 }));
+      const n = Math.max(1, Math.min(10, Math.ceil(span / 4)));
+      for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+        const t = k / n;
+        const p = lerp(a, b, t);
+        const g = elev ? elev(p[0], p[1]) || 0 : 0;
+        path.push([p[0], p[1], g + zAdd + ha + (hb - ha) * t - sag * 4 * t * (1 - t)]);
       }
     }
+    const selected = sel?.id === c.id;
+    out.push({ id: c.id, path, color: hexRgb(selected ? SEL : cableColor(c)), width: (c.props.tipo === 'backbone' ? 4 : c.props.tipo === 'drop' ? 2 : 3) + (selected ? 2 : 0) });
   }
-  if (z) for (const f of out) { f.properties.base = Math.max(0, f.properties.base + z); f.properties.top = Math.max(0.05, f.properties.top + z); }
-  return { type: 'FeatureCollection', features: out };
+  return out;
 }
 
 export function buildHandles(coords) {
