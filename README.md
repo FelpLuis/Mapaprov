@@ -106,6 +106,12 @@ A pasta `public/modelos/` fica fora do git.
   **Materiais**, Ajuda e Ajustes (chaves de API).
 - **Projetos**: marque/desmarque para mostrar ou ocultar pastas e itens; **clique** seleciona, **duplo clique** voa até o item,
   **botão direito** abre o menu (voar até, propriedades, diagrama de fusões, foto da rua, ocultar, excluir).
+- **Vários projetos ao mesmo tempo**: cada KML/KMZ aberto com *+ Abrir KML/KMZ* vira uma pasta própria em Projetos.
+  O projeto ★ (ativo) recebe os itens desenhados; botão direito na pasta para tornar ativo, renomear, exportar
+  só aquele projeto, ocultar ou fechar. Abrir de novo um arquivo que já está aberto não duplica nada.
+- **Mover itens**: com *Selecionar* (V), arraste qualquer pino, caixa ou poste (os cabos acompanham). Solta uma
+  CTO/CEO/reserva em cima de um poste e ela se instala nele. `Esc` durante o arrasto cancela. Também há
+  *botão direito → Mover para…*.
 - **Barra de ferramentas no topo**: selecionar, POP, CEO, CTO, poste, reserva, cliente, marcador, cabo, drop, medir,
   foto da rua, desfazer/refazer.
 - **Botão direito no mapa**: adicionar qualquer elemento naquele ponto, lançar cabo, medir, foto da rua,
@@ -128,7 +134,7 @@ A pasta `public/modelos/` fica fora do git.
 
 Cabo selecionado: arraste os pontos brancos; `Shift+clique` no cabo insere ponto; `Alt+clique` em um ponto remove.
 
-O projeto fica salvo **no navegador de quem está usando**. Para guardar ou compartilhar, use *Projetos → … → Salvar arquivo do projeto* ou exporte em KMZ.
+O projeto fica salvo **no navegador de quem está usando** (IndexedDB, sem o limite de ~5 MB de antes; o projeto antigo é migrado sozinho). *Projetos → … → Remover pontos e cabos duplicados* limpa o que ficou repetido de importações anteriores. Para guardar ou compartilhar, use *Projetos → … → Salvar arquivo do projeto* ou exporte em KMZ.
 
 ## Instalação no servidor (190.111.110.13)
 

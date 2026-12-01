@@ -1,7 +1,7 @@
 // Fiber 3D — projetista de redes FTTH em mapa 3D (Cubatão/SP)
 import { CITY, SOURCES, KINDS, KIND_ORDER, CABLE_TYPES, FIBER_COUNTS, SPLITTERS, defaultProps, defaultCableProps, LOSS } from './config.js';
 import { dist, fmtM, lineLength, bboxOf } from './geo.js';
-import { store, uid, emptyProject } from './store.js';
+import { store, uid, emptyProject, removeDuplicates } from './store.js';
 import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage, elColor, cablePaths3D } from './render.js';
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
@@ -66,6 +66,7 @@ async function loadStyle() {
   }
 }
 
+await store.init();
 const style = await loadStyle();
 state.hasGlyphs = !!style.glyphs;
 const v = prefs.view || {};
@@ -534,7 +535,8 @@ const applyLabels = applyBaseLayers;
 function visibleProject() {
   const p = store.project;
   const hk = new Set(prefs.hiddenKinds), hc = new Set(prefs.hiddenCables);
-  return { ...p, elements: p.elements.filter((e) => !hk.has(e.kind) && !e.hidden), cables: p.cables.filter((c) => !hc.has(c.props.tipo) && !c.hidden) };
+  const hg = new Set(p.groups.filter((g) => g.visible === false).map((g) => g.id));
+  return { ...p, elements: p.elements.filter((e) => !hk.has(e.kind) && !e.hidden && !hg.has(e.pid)), cables: p.cables.filter((c) => !hc.has(c.props.tipo) && !c.hidden && !hg.has(c.pid)) };
 }
 
 let refreshQueued = false;
@@ -621,13 +623,13 @@ function refreshHandles() {
 
 store.on((what) => {
   if (what === 'save-error') { toast('Não foi possível salvar no navegador (espaço cheio?). Exporte o projeto em JSON.', 'error', 8000); return; }
+  if (what === 'saved') { markSaved(); updateStatus(); return; }
   if (state.sel && !(state.sel.type === 'el' ? store.el(state.sel.id) : store.cable(state.sel.id))) state.sel = null;
   refreshMap(what === 'drag');
   if (what !== 'drag') {
     renderProps();
     if (prefs.drawerOpen && ['places', 'bom', 'layers'].includes(state.tab)) renderTabSoon();
     syncUndo();
-    markSaved();
   }
   updateStatus();
 });
@@ -670,7 +672,7 @@ function nextName(kind) {
 }
 
 function makeElement(kind, lngLat, extra = {}) {
-  const e = { id: uid('e'), kind, name: nextName(kind), lng: lngLat[0], lat: lngLat[1], props: defaultProps(kind), ...extra };
+  const e = { id: uid('e'), pid: store.project.activeGroup, kind, name: nextName(kind), lng: lngLat[0], lat: lngLat[1], props: defaultProps(kind), ...extra };
   store.project.elements.push(e);
   return e;
 }
@@ -681,6 +683,7 @@ function setTool(tool) {
   state.draft = (tool === 'cable' || tool === 'drop') ? { coords: [], nodes: [] } : null;
   state.measure = [];
   state.overlayEdit = null;
+  if (tool !== 'move') state.moveId = null;
   map.doubleClickZoom[(tool === 'select') ? 'enable' : 'disable']();
   map.getCanvas().style.cursor = tool === 'select' ? '' : 'crosshair';
   renderBanner();
@@ -708,6 +711,7 @@ map.on('click', (ev) => {
     return;
   }
   if (t.startsWith('add:')) { addElementAt(t.slice(4), p, ll); return; }
+  if (t === 'move') { moveTo(p, ll); return; }
   if (t === 'cable' || t === 'drop') { addDraftPoint(p, ll); return; }
   if (t === 'measure') { state.measure.push(ll); renderBanner(); refreshDraft(); }
   if (t === 'streetview') { const hit = pickAt(p); const e = hit?.type === 'el' ? store.el(hit.id) : null; openStreetView(e ? [e.lng, e.lat] : ll, e?.name); }
@@ -764,6 +768,36 @@ map.on('contextmenu', (ev) => {
   ]);
 });
 
+// caixa/reserva solta em cima de um poste: encaixa no poste e os cabos do poste passam a chegar nela
+function placeOnPole(el) {
+  if (!['cto', 'ceo', 'reserva'].includes(el.kind)) return false;
+  // procura o poste sob a BASE do item (o mouse pode estar na cabeça do pino)
+  const base = map.project([el.lng, el.lat]);
+  const pole = snapAt(base, 14, el.id);
+  if (pole?.kind !== 'poste') return false;
+  store.moveElement(el.id, [pole.lng, pole.lat]);
+  for (const c of store.project.cables) c.nodes = c.nodes.map((n, i) => { if (n === pole.id) { c.coords[i] = [pole.lng, pole.lat]; return el.id; } return n; });
+  toast(`${el.name} instalada no poste ${pole.name}.`);
+  return true;
+}
+
+// "Mover para…": o próximo clique no mapa define o novo local
+function startMove(id) {
+  setTool('move');
+  state.moveId = id;
+  renderBanner();
+}
+function moveTo(point, ll) {
+  const el = store.el(state.moveId);
+  if (!el) { setTool('select'); return; }
+  store.checkpoint();
+  store.moveElement(el.id, ll);
+  placeOnPole(el);
+  store.changed();
+  setTool('select');
+  select_({ type: 'el', id: el.id });
+}
+
 function copyText(t) {
   navigator.clipboard?.writeText(t).then(() => toast(`Copiado: ${t}`), () => toast(t));
 }
@@ -811,7 +845,7 @@ function finishCable() {
     if (isDrop && i === d.coords.length - 1) nodes[i] = makeElement('cliente', c).id;
     else if (!isDrop && prefs.autoPoles && props.lancamento === 'aereo') nodes[i] = makeElement('poste', c, { props: { ...defaultProps('poste'), situacao: 'Existente' } }).id;
   });
-  const cable = { id: uid('c'), name: nextName('cabo'), coords: d.coords.map((c) => [...c]), nodes, props };
+  const cable = { id: uid('c'), pid: store.project.activeGroup, name: nextName('cabo'), coords: d.coords.map((c) => [...c]), nodes, props };
   store.project.cables.push(cable);
   store.changed();
   state.draft = { coords: [], nodes: [] };
@@ -851,10 +885,17 @@ map.on('mousedown', (ev) => {
       ev.preventDefault();
       return;
     }
-    state.drag = { kind: state.overlayEdit ? 'corner' : 'vertex', i, started: false, moved: false };
-  } else if (state.sel?.type === 'el') {
-    const f = map.queryRenderedFeatures(box, { layers: ['markers', 'points', 'net3d'] }).find((x) => x.properties.ref === state.sel.id);
-    if (f) state.drag = { kind: 'el', started: false, moved: false };
+    state.drag = { kind: state.overlayEdit ? 'corner' : 'vertex', i, started: false, moved: false, start: p };
+  } else {
+    // qualquer item pode ser arrastado direto (não precisa selecionar antes); o selecionado tem prioridade
+    const feats = map.queryRenderedFeatures(box, { layers: ['markers', 'points', 'net3d'].filter((l) => map.getLayer(l)) }).filter((x) => x.properties.rtype === 'el');
+    const f = feats.find((x) => x.properties.ref === state.sel?.id) || feats[0];
+    const el = f && store.el(f.properties.ref);
+    if (el) {
+      // guarda a distância entre o mouse e o ponto do item (pegar o pino pela "cabeça" não faz ele pular)
+      const ep = map.project([el.lng, el.lat]);
+      state.drag = { kind: 'el', id: el.id, started: false, moved: false, start: p, off: [ep.x - p.x, ep.y - p.y] };
+    }
   }
   if (state.drag) { ev.preventDefault(); map.dragPan.disable(); }
 });
@@ -863,10 +904,20 @@ map.on('mousemove', (ev) => {
   const ll = [ev.lngLat.lng, ev.lngLat.lat];
   state.cursor = ev.lngLat;
   if (state.drag) {
-    if (!state.drag.started) { store.checkpoint(); state.drag.started = true; }
-    state.drag.moved = true;
     const d = state.drag;
-    if (d.kind === 'el') store.moveElement(state.sel.id, ll);
+    // só começa a arrastar depois de 3 px: um clique simples continua sendo só seleção
+    if (!d.started) {
+      if (Math.hypot(ev.point.x - d.start.x, ev.point.y - d.start.y) < 3) return;
+      store.checkpoint();
+      d.started = true;
+      if (d.kind === 'el') { state.sel = { type: 'el', id: d.id }; renderProps(); }
+      map.getCanvas().style.cursor = 'grabbing';
+    }
+    d.moved = true;
+    if (d.kind === 'el') {
+      const t = map.unproject([ev.point.x + d.off[0], ev.point.y + d.off[1]]);
+      store.moveElement(d.id, [t.lng, t.lat]);
+    }
     else if (d.kind === 'vertex') { const c = store.cable(state.sel.id); c.coords[d.i] = ll; c.nodes[d.i] = null; }
     else if (d.kind === 'corner') { const o = store.project.overlays.find((x) => x.id === state.overlayEdit); o.coords[d.i] = ll; map.getSource(`ov-${o.id}`)?.setCoordinates(o.coords); }
     store.changed('drag');
@@ -884,7 +935,8 @@ map.on('mousemove', (ev) => {
     requestAnimationFrame(() => {
       hoverQueued = false;
       const hit = map.queryRenderedFeatures([[pt.x - 5, pt.y - 5], [pt.x + 5, pt.y + 5]], { layers: HOVER_LAYERS.filter((l) => map.getLayer(l)) });
-      map.getCanvas().style.cursor = hit.length ? 'pointer' : '';
+      // mãozinha sobre itens arrastáveis (pinos, postes, vértices); dedo sobre cabos
+      map.getCanvas().style.cursor = hit.some((f) => f.layer.id === 'handles' || f.properties.rtype === 'el') ? 'grab' : hit.length ? 'pointer' : '';
     });
   }
   throttledStatus();
@@ -894,6 +946,11 @@ map.on('mouseup', (ev) => {
   const d = state.drag;
   if (!d) return;
   map.dragPan.enable();
+  if (d.moved && d.kind === 'el') {
+    const el = store.el(d.id);
+    if (el) placeOnPole(el);
+    map.getCanvas().style.cursor = 'grab';
+  }
   if (d.moved && d.kind === 'vertex') {
     const c = store.cable(state.sel.id);
     const snap = snapAt(ev.point, 14);
@@ -914,6 +971,14 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? store.redo() : store.undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); store.redo(); return; }
   if (typing || document.querySelector('.modal-back')) return;
+  if (e.key === 'Escape' && state.drag?.started) {
+    // cancela o arrasto: volta ao lugar de antes
+    state.drag = null;
+    map.dragPan.enable();
+    store.undo();
+    map.getCanvas().style.cursor = '';
+    return;
+  }
   if (e.key === 'Escape' && state.tool === 'select' && !sv.hidden) { closeStreetView(); return; }
   if (e.key === 'Escape') { if (state.draft?.coords.length) { state.draft = { coords: [], nodes: [] }; renderBanner(); refreshDraft(); } else setTool('select'); return; }
   if (e.key === 'Enter' && state.draft) { finishCable(); return; }
@@ -1005,6 +1070,12 @@ function renderBanner() {
     clear(banner, h('span', { class: 'swatch', style: { background: KINDS[k].color } }), h('b', null, `Adicionar ${KINDS[k].label}`),
       h('span', { class: 'muted' }, ['cto', 'ceo', 'reserva'].includes(k) ? 'clique no mapa — perto de um poste, encaixa nele' : 'clique no mapa'),
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Concluir (Esc)'));
+    return;
+  }
+  if (t === 'move') {
+    const el = store.el(state.moveId);
+    clear(banner, icon('select', 18), h('b', null, `Mover ${el?.name || ''}`), h('span', { class: 'muted' }, 'clique no novo local (sobre um poste, a caixa se instala nele)'),
+      h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Cancelar (Esc)'));
     return;
   }
   if (t === 'streetview') {
@@ -1329,6 +1400,7 @@ function itemMenu(sel, x, y) {
     obj.name,
     { label: 'Voar até', icon: 'fly', fn: () => flyToSel(sel) },
     { label: 'Propriedades', icon: 'settings', fn: () => select_(sel) },
+    isEl ? { label: 'Mover para… (clique no novo local)', icon: 'select', fn: () => startMove(obj.id) } : null,
     isEl && ['ceo', 'cto'].includes(obj.kind) ? { label: 'Diagrama de fusões', icon: 'fusion', fn: () => openSplice(obj.id, () => renderProps()) } : null,
     { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(center, obj.name) },
     { label: obj.hidden ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { obj.hidden = !obj.hidden; if (obj.hidden && state.sel?.id === obj.id) state.sel = null; store.changed(); } },
@@ -1343,6 +1415,8 @@ function helpTab() {
     h('div', { class: 'hint' },
       h('p', null, h('b', null, 'Navegar como no Google Earth'), ' — arraste para mover, roda do mouse para zoom, ', h('b', null, 'botão direito + arrastar'), ' (ou Ctrl + arrastar) para girar e inclinar. A bússola volta o norte para cima; o botão 3D alterna a inclinação.'),
       h('p', null, h('b', null, 'Botão direito'), ' em qualquer lugar abre o menu: adicionar POP/CEO/CTO/poste ali, lançar cabo, medir, foto da rua, copiar coordenadas.'),
+      h('p', null, h('b', null, 'Vários projetos'), ' — cada KML/KMZ aberto vira uma pasta própria em Projetos, todos visíveis juntos. O projeto marcado com ★ (ativo) recebe os itens novos; botão direito na pasta para tornar ativo, renomear, exportar ou fechar.'),
+      h('p', null, h('b', null, 'Mover itens'), ' — com Selecionar (V), arraste qualquer pino, caixa ou poste; Esc cancela. Ou botão direito → "Mover para…".'),
       h('p', null, h('b', null, 'Projetos'), ' mostra a rede em pastas, como os "Locais" do Google Earth: marque/desmarque para mostrar ou ocultar, ', h('b', null, 'duplo clique'), ' para voar até o item, botão direito para mais opções.'),
       h('p', null, h('b', null, 'Bonequinho amarelo'), ' (canto inferior direito): arraste até uma rua para ver a foto.')),
     h('h4', null, 'Montar a rede'),
@@ -1597,14 +1671,18 @@ async function loadBairros() {
 const treeOpen = new Set(prefs.treeOpen || ['net', 'k:pop', 'k:ceo', 'k:cto', 'cables', 'refs']);
 let treeFilter = '';
 const treeLimit = {};
+// abertas por padrão: cada projeto e as pastas de POP, CEO e CTO (o resto começa recolhido)
+const defaultOpen = (id) => id.startsWith('g:') || /:k:(pop|ceo|cto)$/.test(id);
+const isOpen = (id) => treeOpen.has(id) || (defaultOpen(id) && !treeOpen.has(`closed:${id}`));
 function toggleOpen(id) {
-  treeOpen.has(id) ? treeOpen.delete(id) : treeOpen.add(id);
+  const closing = isOpen(id);
+  if (closing) { treeOpen.delete(id); treeOpen.add(`closed:${id}`); } else { treeOpen.add(id); treeOpen.delete(`closed:${id}`); }
   prefs.treeOpen = [...treeOpen]; savePrefs();
   renderTab();
 }
 
 function treeRow({ id, depth, label, color, iconName, count, checked, indeterminate, onCheck, folder, children, sel, onClick, onDbl, onCtx }) {
-  const open = folder && (treeOpen.has(id) || !!treeFilter.trim());
+  const open = folder && (isOpen(id) || !!treeFilter.trim());
   const cb = h('input', { type: 'checkbox', checked: !!checked, onchange: (e) => onCheck?.(e.target.checked), 'aria-label': `Mostrar ${label}` });
   if (indeterminate) cb.indeterminate = true;
   const row = h('div', { class: `tree-row${folder ? ' folder' : ''}${sel ? ' sel' : ''}`, style: `--d:${depth}`,
@@ -1615,6 +1693,24 @@ function treeRow({ id, depth, label, color, iconName, count, checked, indetermin
   h('span', { class: 'name', title: label, onclick: onClick || (folder ? () => toggleOpen(id) : null), ondblclick: onDbl }, label),
   count != null ? h('small', null, count) : null);
   return open && children ? [row, ...children()] : [row];
+}
+
+function groupMenu(g, x, y) {
+  const p = store.project;
+  const items = () => [...p.elements.filter((e) => e.pid === g.id).map((e) => [e.lng, e.lat]), ...p.cables.filter((c) => c.pid === g.id).flatMap((c) => c.coords)];
+  showMenu(x, y, [
+    g.name,
+    { label: 'Voar até o projeto', icon: 'fly', fn: () => fit(items()) },
+    g.id !== p.activeGroup ? { label: 'Tornar ativo (itens novos vão para ele)', icon: 'select', fn: () => { p.activeGroup = g.id; store.changed(); } } : null,
+    { label: 'Renomear', icon: 'settings', fn: () => { const n = prompt('Nome do projeto', g.name); if (n && n.trim()) { store.checkpoint(); g.name = n.trim(); store.changed(); } } },
+    { label: 'Exportar KMZ deste projeto', icon: 'copy', fn: () => exportKml('kmz', g.id) },
+    { label: g.visible === false ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { g.visible = g.visible === false; store.changed(); } },
+    '-',
+    { label: 'Fechar projeto (remove do mapa)', icon: 'trash', danger: true, fn: () => {
+      if (!confirm(`Fechar o projeto "${g.name}"? Os itens dele saem do mapa (dá para desfazer com Ctrl+Z).`)) return;
+      store.checkpoint(); store.removeGroup(g.id); state.sel = null; store.changed();
+    } },
+  ]);
 }
 
 function easeIfOff(sel) {
@@ -1649,37 +1745,43 @@ function placesPanel() {
   const filterInp = h('input', { type: 'search', placeholder: 'Filtrar itens do projeto…', value: treeFilter, style: 'width:100%;margin-bottom:8px',
     oninput: (e) => { treeFilter = e.target.value; const pos = e.target.selectionStart; renderTab(); const n = panelBody.querySelector('input[type=search]'); n?.focus(); n?.setSelectionRange(pos, pos); } });
 
-  const allOn = !prefs.hiddenKinds.length && !prefs.hiddenCables.length;
-  const kindRows = (depth) => KIND_ORDER.flatMap((k) => {
-    const all = p.elements.filter((e) => e.kind === k);
+  // um projeto por pasta (como vários KMZ abertos no Google Earth); tipos e cabos dentro de cada um
+  const kindRows = (depth, gid) => KIND_ORDER.flatMap((k) => {
+    const all = p.elements.filter((e) => e.kind === k && e.pid === gid);
     const els = all.filter((e) => match(`${e.name} ${e.props.numero || ''}`));
     if (!all.length || (q && !els.length)) return [];
-    return treeRow({ id: `k:${k}`, depth, folder: true, label: KINDS[k].label, color: KINDS[k].color, count: els.length,
+    return treeRow({ id: `${gid}:k:${k}`, depth, folder: true, label: KINDS[k].label, color: KINDS[k].color, count: els.length,
       checked: !prefs.hiddenKinds.includes(k), onCheck: (on) => toggleIn('hiddenKinds', k, on),
-      children: () => itemRows(els, depth + 1, `k:${k}`, (e) => ({ label: e.kind === 'cto' ? `${e.name}  ·  ${ctoUsage(p, e).usadas}/${e.props.portas}${e.props.pon ? `  ·  ${/^pon/i.test(e.props.pon) ? e.props.pon : `PON ${e.props.pon}`}` : ''}` : e.name, color: e.props.cor ? elColor(e) : null, sel: { type: 'el', id: e.id } })) });
+      children: () => itemRows(els, depth + 1, `${gid}:k:${k}`, (e) => ({ label: e.kind === 'cto' ? `${e.name}  ·  ${ctoUsage(p, e).usadas}/${e.props.portas}${e.props.pon ? `  ·  ${/^pon/i.test(e.props.pon) ? e.props.pon : `PON ${e.props.pon}`}` : ''}` : e.name, color: e.props.cor ? elColor(e) : null, sel: { type: 'el', id: e.id } })) });
   });
-  const cableRows = (depth) => Object.entries(CABLE_TYPES).flatMap(([t, d]) => {
-    const all = p.cables.filter((c) => c.props.tipo === t);
+  const cableRows = (depth, gid) => Object.entries(CABLE_TYPES).flatMap(([t, d]) => {
+    const all = p.cables.filter((c) => c.props.tipo === t && c.pid === gid);
     const cs = all.filter((c) => match(c.name));
     if (!all.length || (q && !cs.length)) return [];
-    return treeRow({ id: `c:${t}`, depth, folder: true, label: d.label, color: d.color, count: cs.length,
+    return treeRow({ id: `${gid}:c:${t}`, depth, folder: true, label: d.label, color: d.color, count: cs.length,
       checked: !prefs.hiddenCables.includes(t), onCheck: (on) => toggleIn('hiddenCables', t, on),
-      children: () => itemRows(cs, depth + 1, `c:${t}`, (c) => ({ label: `${c.name}  ·  ${c.props.fibras} FO  ·  ${fmtM(lineLength(c.coords))}`, sel: { type: 'cable', id: c.id } })) });
+      children: () => itemRows(cs, depth + 1, `${gid}:c:${t}`, (c) => ({ label: `${c.name}  ·  ${c.props.fibras} FO  ·  ${fmtM(lineLength(c.coords))}`, sel: { type: 'cable', id: c.id } })) });
   });
   const cablesVisible = Object.keys(CABLE_TYPES).filter((t) => !prefs.hiddenCables.includes(t)).length;
+  const multi = p.groups.length > 1;
 
-  const tree = [
-    ...treeRow({ id: 'net', depth: 0, folder: true, label: p.name || 'Rede', iconName: 'folder', checked: allOn,
-      indeterminate: !allOn && (prefs.hiddenKinds.length < KIND_ORDER.length || prefs.hiddenCables.length < Object.keys(CABLE_TYPES).length),
-      onCheck: (on) => { prefs.hiddenKinds = on ? [] : [...KIND_ORDER]; prefs.hiddenCables = on ? [] : Object.keys(CABLE_TYPES); savePrefs(); refreshMap(); renderTab(); },
+  const tree = p.groups.flatMap((g) => {
+    const nEl = p.elements.filter((e) => e.pid === g.id).length;
+    const gCables = p.cables.filter((c) => c.pid === g.id);
+    const active = g.id === p.activeGroup;
+    return treeRow({ id: `g:${g.id}`, depth: 0, folder: true, label: multi && active ? `${g.name}  ★` : g.name, iconName: 'folder', count: nEl + gCables.length,
+      checked: g.visible !== false,
+      onCheck: (on) => { g.visible = on; store.changed(); },
+      onDbl: () => fit([...p.elements.filter((e) => e.pid === g.id).map((e) => [e.lng, e.lat]), ...gCables.flatMap((c) => c.coords)]),
+      onCtx: (e) => groupMenu(g, e.clientX, e.clientY),
       children: () => [
-        ...kindRows(1),
-        ...(p.cables.length ? treeRow({ id: 'cables', depth: 1, folder: true, label: 'Cabos', iconName: 'cable', count: p.cables.length,
+        ...kindRows(1, g.id),
+        ...(gCables.length ? treeRow({ id: `${g.id}:cables`, depth: 1, folder: true, label: 'Cabos', iconName: 'cable', count: gCables.length,
           checked: cablesVisible === Object.keys(CABLE_TYPES).length, indeterminate: cablesVisible > 0 && cablesVisible < Object.keys(CABLE_TYPES).length,
           onCheck: (on) => { prefs.hiddenCables = on ? [] : Object.keys(CABLE_TYPES); savePrefs(); refreshMap(); renderTab(); },
-          children: () => cableRows(2) }) : []),
-      ] }),
-  ];
+          children: () => cableRows(2, g.id) }) : []),
+      ] });
+  });
   if (p.refs.length || p.overlays.length) {
     tree.push(...treeRow({ id: 'refs', depth: 0, folder: true, label: 'Referências e plantas', iconName: 'layers', count: p.refs.length + p.overlays.length,
       checked: p.refs.every((r) => r.visible) && p.overlays.every((o) => o.visible !== false),
@@ -1707,14 +1809,17 @@ function placesPanel() {
 
   return [
     h('div', { class: 'panel-actions' },
-      h('button', { class: 'btn primary', onclick: () => importKml(false) }, '+ Abrir KML/KMZ'),
-      h('button', { class: 'btn', onclick: () => exportKml('kmz') }, 'Exportar KMZ'),
+      h('button', { class: 'btn primary', onclick: () => importKml(false), title: 'Abre o arquivo como mais um projeto, junto com os que já estão abertos' }, '+ Abrir KML/KMZ'),
+      h('button', { class: 'btn', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); exportMenu(r.left, r.bottom + 4); } }, 'Exportar KMZ'),
       h('button', { class: 'btn', title: 'Mais opções', onclick: (e) => {
         const r = e.currentTarget.getBoundingClientRect();
         showMenu(r.left, r.bottom + 4, [
           'Projeto',
-          { label: 'Importar e substituir o projeto', icon: 'folder', fn: () => importKml(true) },
+          { label: 'Fechar todos e abrir um KML/KMZ', icon: 'folder', fn: () => importKml(true) },
+          { label: 'Novo projeto vazio (junto com os abertos)', icon: 'folder', fn: () => { store.checkpoint(); const g = store.addGroup(); store.project.activeGroup = g.id; store.changed(); toast(`"${g.name}" criado. Os novos itens vão para ele.`); } },
+          { label: 'Remover pontos e cabos duplicados', icon: 'trash', fn: dedupeProject },
           { label: 'Colorir caixas pela cor do cabo (PON)', icon: 'cable', fn: colorBoxesFromCables },
+          { label: 'Diagnóstico de cores do último KMZ', icon: 'help', fn: () => colorReport() },
           { label: 'Atualizar só cores e PON a partir de um KMZ', icon: 'eye', fn: updateColorsFromKml },
           { label: 'Importar KML como referência', icon: 'layers', fn: importReference },
           { label: 'Exportar KML', icon: 'copy', fn: () => exportKml('kml') },
@@ -1723,14 +1828,15 @@ function placesPanel() {
           { label: 'Salvar arquivo do projeto (.json)', icon: 'copy', fn: () => download(`${slug(p.name)}.fiber3d.json`, JSON.stringify(p, null, 1), 'application/json') },
           { label: 'Abrir arquivo do projeto (.json)', icon: 'folder', fn: openProjectFile },
           '-',
-          { label: 'Novo projeto', icon: 'trash', danger: true, fn: newProject },
+          { label: 'Fechar todos os projetos', icon: 'trash', danger: true, fn: newProject },
         ]);
       } }, '…')),
     filterInp,
     h('div', { class: 'tree' }, tree),
     !p.elements.length && !p.cables.length ? h('div', { class: 'empty' }, 'Projeto vazio. Abra o KMZ exportado do IXC Fiber Docs ou use a barra de ferramentas no topo para desenhar.') : null,
-    h('h4', null, 'Nome do projeto'),
-    bindInput(p, 'name'),
+    h('h4', null, multi ? 'Projeto ativo (recebe os itens novos)' : 'Nome do projeto'),
+    multi ? select(p.groups.map((g) => [g.id, g.name]), p.activeGroup, (v) => { p.activeGroup = v; store.changed(); }) : null,
+    h('div', { style: { marginTop: '6px' } }, bindInput(store.active, 'name')),
     h('details', { style: { marginTop: '14px' } }, h('summary', { class: 'muted' }, 'Integração com o IXC Fiber Docs'),
       h('div', { class: 'hint', style: { marginTop: '8px' } },
         h('p', null, h('b', null, 'Trazer do IXC: '), 'no IXC abra ', h('b', null, 'Fiber Docs'), ', escolha o projeto e exporte em KML/KMZ. Depois use “+ Abrir KML/KMZ”.'),
@@ -1748,33 +1854,81 @@ async function importKml(replace) {
     const arc = await readKmlArchive(file);
     const r = parseKml(arc.text);
     const unresolved = await resolveIconColors(r.elements, arc.zip, arc.base);
-    setTimeout(() => colorReport(r, unresolved), 400);
+    noteColors(r, unresolved);
     if (!r.elements.length && !r.cables.length && !r.refFeatures.length) { toast('Nenhum elemento encontrado no arquivo.', 'warn'); return; }
     store.checkpoint();
-    const p = replace ? { ...emptyProject(file.name.replace(/\.(kmz|kml)$/i, '')), refs: [], overlays: store.project.overlays } : store.project;
-    if (replace) for (const o of store.project.overlays) { /* mantém plantas */ void o; }
-    p.elements.push(...r.elements);
-    // liga também aos elementos já existentes no projeto
-    snapCables(r.cables, p.elements, 3);
-    p.cables.push(...r.cables);
+    const fname = file.name.replace(/\.(kmz|kml)$/i, '');
+    let p = store.project, g;
+    if (replace) {
+      p = { ...emptyProject(fname), overlays: store.project.overlays };
+      g = p.groups[0];
+    } else {
+      // primeiro arquivo aberto num projeto vazio: usa a pasta vazia em vez de criar outra
+      const empty = p.groups.find((x) => !p.elements.some((e) => e.pid === x.id) && !p.cables.some((c) => c.pid === x.id));
+      g = empty && p.groups.length === 1 ? empty : { id: uid('g'), name: fname, visible: true };
+      if (g === empty) g.name = fname;
+    }
+    // o que já está aberto (mesmo tipo e nome no mesmo lugar / mesmo traçado) não é duplicado: só recebe cor e PON
+    const keyEl = (e) => `${e.kind}|${(e.name || '').trim().toLowerCase()}|${e.lng.toFixed(5)}|${e.lat.toFixed(5)}`;
+    const existing = new Map(p.elements.map((e) => [keyEl(e), e]));
+    const remap = new Map();
+    let dupEl = 0;
+    const newEls = [];
+    for (const e of r.elements) {
+      const old = existing.get(keyEl(e));
+      if (old) {
+        dupEl++; remap.set(e.id, old.id);
+        if (e.props.cor) old.props.cor = e.props.cor;
+        if (e.props.pon) old.props.pon = e.props.pon;
+      } else { e.pid = g.id; newEls.push(e); }
+    }
+    for (const c of r.cables) c.nodes = c.nodes.map((n) => remap.get(n) || n);
+    const keyCab = (c) => c.coords.map(([x, y]) => `${x.toFixed(6)},${y.toFixed(6)}`).join(';');
+    const cabKeys = new Set(p.cables.map(keyCab));
+    const newCabs = r.cables.filter((c) => !cabKeys.has(keyCab(c)));
+    const dupCab = r.cables.length - newCabs.length;
+    for (const c of newCabs) c.pid = g.id;
+    // áreas de referência do mesmo arquivo já abertas não são repetidas
+    const refName = `${file.name} · áreas`;
+    if (p.refs.some((x) => x.name === refName)) r.refFeatures = [];
+    if (!newEls.length && !newCabs.length && !r.refFeatures.length) {
+      store.changed();
+      toast('Esse arquivo já está aberto: nada novo para adicionar (cores e PON foram atualizadas).', 'warn', 7000);
+      return;
+    }
+    if (!replace && (newEls.length || newCabs.length) && !p.groups.includes(g)) p.groups.push(g);
+    if (newEls.length || newCabs.length) p.activeGroup = g.id;
+    p.elements.push(...newEls);
+    // liga também aos elementos já existentes
+    snapCables(newCabs, p.elements, 3);
+    p.cables.push(...newCabs);
     if (r.refFeatures.length) p.refs.push({ id: uid('r'), name: `${file.name} · áreas`, color: '#a78bfa', visible: true, geojson: { type: 'FeatureCollection', features: r.refFeatures } });
     if (replace) store.project = p;
     store.changed();
     const all = [...r.elements.map((e) => [e.lng, e.lat]), ...r.cables.flatMap((c) => c.coords), ...r.refFeatures.flatMap(coordsOf)];
     fit(all);
-    const linked = r.cables.reduce((t, c) => t + c.nodes.filter(Boolean).length, 0);
-    const byKind = KIND_ORDER.map((k) => [k, r.elements.filter((e) => e.kind === k).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${KINDS[k].short}`).join(', ');
-    toast(`Importado: ${byKind || '0 pontos'} · ${r.cables.length} cabos (${linked} ligações)${r.refFeatures.length ? ` · ${r.refFeatures.length} áreas` : ''}.`, 'info', 8000);
+    const linked = newCabs.reduce((t, c) => t + c.nodes.filter(Boolean).length, 0);
+    const byKind = KIND_ORDER.map((k) => [k, newEls.filter((e) => e.kind === k).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${KINDS[k].short}`).join(', ');
+    if (dupEl || dupCab) toast(`${g.name}: ${byKind || '0 pontos'} · ${newCabs.length} cabos novos. ${dupEl + dupCab} itens já existiam e não foram duplicados.`, 'info', 9000);
+    else toast(`Projeto "${g.name}" aberto: ${byKind || '0 pontos'} · ${newCabs.length} cabos (${linked} ligações)${r.refFeatures.length ? ` · ${r.refFeatures.length} áreas` : ''}.`, 'info', 8000);
   } catch (err) {
     toast(`Não foi possível importar: ${err.message}`, 'error', 7000);
   }
 }
 
 // avisa quando pontos do KMZ ficaram sem a cor original e mostra o trecho do KML para diagnóstico
-function colorReport(r, unresolved) {
+let lastColors = null;
+function noteColors(r, unresolved, open = false) {
+  lastColors = { r, unresolved };
+  const sem = r.elements.filter((e) => e.kind !== 'poste' && !e.props.cor).length;
+  if (open) { if (sem) setTimeout(() => colorReport(r, unresolved), 400); return; }
+  if (sem && unresolved?.size) setTimeout(() => toast(`${sem} pontos ficaram sem a cor do KMZ. Veja Projetos → … → Diagnóstico de cores.`, 'warn', 8000), 2500);
+}
+function colorReport(r = lastColors?.r, unresolved = lastColors?.unresolved) {
+  if (!r) { toast('Abra um KML/KMZ primeiro.', 'warn'); return; }
   const pts = r.elements.filter((e) => e.kind !== 'poste');
   const sem = pts.filter((e) => !e.props.cor);
-  if (!sem.length) return;
+  if (!sem.length) { toast('Todos os pontos do último arquivo têm cor.'); return; }
   const sample = (r.samples || []).join('\n\n');
   const pre = h('pre', { style: 'white-space:pre-wrap;max-height:240px;overflow:auto;background:var(--bg);padding:10px;border-radius:8px;font-size:11.5px' }, sample || '(sem amostra)');
   modal('Cores do KMZ', h('div', null,
@@ -1823,7 +1977,7 @@ async function updateColorsFromKml() {
     }
     store.changed();
     toast(`${n} elementos atualizados com a cor/PON do KMZ.`, n ? 'info' : 'warn', 6000);
-    setTimeout(() => colorReport(r, unresolved), 400);
+    noteColors(r, unresolved, true);
   } catch (err) {
     toast(`Falha ao ler o arquivo: ${err.message}`, 'error');
   }
@@ -1856,11 +2010,28 @@ async function importReference() {
   }
 }
 
-async function exportKml(fmt) {
-  const p = store.project;
-  const opts = { cableLength: (c) => cableLength(p, c).total };
+// gid = exporta só aquele projeto; sem gid = todos os projetos abertos
+async function exportKml(fmt, gid = null) {
+  const all = store.project;
+  const g = gid && store.group(gid);
+  const p = g ? { ...all, name: g.name, elements: all.elements.filter((e) => e.pid === gid), cables: all.cables.filter((c) => c.pid === gid) } : { ...all, name: all.groups.length > 1 ? 'Projetos FTTH' : all.groups[0].name };
+  const opts = { cableLength: (c) => cableLength(all, c).total };
   if (fmt === 'kmz') download(`${slug(p.name)}.kmz`, await toKmz(p, opts));
   else download(`${slug(p.name)}.kml`, toKml(p, opts), 'application/vnd.google-earth.kml+xml');
+}
+
+function exportMenu(x, y) {
+  const gs = store.project.groups;
+  if (gs.length < 2) { exportKml('kmz'); return; }
+  showMenu(x, y, ['Exportar KMZ', { label: 'Todos os projetos', icon: 'folder', fn: () => exportKml('kmz') }, '-',
+    ...gs.map((g) => ({ label: g.name, icon: 'copy', fn: () => exportKml('kmz', g.id) }))]);
+}
+
+function dedupeProject() {
+  store.checkpoint();
+  const r = removeDuplicates(store);
+  store.changed();
+  toast(r.elements || r.cables ? `Removidos ${r.elements} pontos e ${r.cables} cabos duplicados.` : 'Nenhum duplicado encontrado.', r.elements || r.cables ? 'info' : 'warn', 6000);
 }
 
 async function openProjectFile() {
