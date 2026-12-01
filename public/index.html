@@ -14,43 +14,32 @@
 <body>
   <div id="map"></div>
 
-  <header id="top">
-    <a class="brand" href="./" title="Fiber 3D · UpDown Internet">
-      <img src="brand/logo-updown.png" alt="UpDown Internet" width="132" height="36">
-      <span class="brand-tag">Fiber 3D</span>
-    </a>
-    <div class="search">
-      <span class="search-ico" id="search-ico"></span>
-      <input id="search" type="search" placeholder="Buscar endereço, rua, CTO, cabo…" autocomplete="off" spellcheck="false">
-      <div id="search-results" role="listbox"></div>
-    </div>
-    <div class="top-actions">
-      <div class="seg" role="group" aria-label="Visualização">
-        <button id="btn-mode-map" data-mode="map" title="Mapa de ruas">Mapa</button>
-        <button id="btn-mode-sat" data-mode="sat" title="Imagem de satélite">Satélite</button>
-        <button id="btn-real" data-mode="real" title="Satélite + prédios 3D + relevo">Realista</button>
-      </div>
-      <button class="icon-btn" id="btn-view" title="Alternar 2D / 3D">3D</button>
-      <button class="icon-btn" id="btn-sv" title="Foto da rua / Street View (S)"></button>
-      <span class="divider"></span>
-      <button class="icon-btn" id="btn-undo" title="Desfazer (Ctrl+Z)"></button>
-      <button class="icon-btn" id="btn-redo" title="Refazer (Ctrl+Y)"></button>
-    </div>
-  </header>
+  <!-- barra lateral (como no Google Earth) -->
+  <nav id="rail" aria-label="Menu">
+    <a class="rail-brand" href="./" title="Fiber 3D · UpDown Internet"><img src="brand/favicon.png" alt="UpDown" width="40" height="40"></a>
+    <div id="rail-items"></div>
+    <div class="grow"></div>
+    <div id="rail-bottom"></div>
+  </nav>
 
-  <nav id="dock" aria-label="Ferramentas"></nav>
+  <!-- pesquisa -->
+  <div id="searchbox" class="search">
+    <span class="search-ico" id="search-ico"></span>
+    <input id="search" type="search" placeholder="Pesquisar em Cubatão: rua, bairro, CTO, cabo…" autocomplete="off" spellcheck="false">
+    <div id="search-results" role="listbox"></div>
+  </div>
 
-  <aside id="drawer" class="open" aria-label="Painel">
-    <nav class="rail" id="tabs"></nav>
-    <div class="drawer-body">
-      <div class="drawer-head"><h2 id="drawer-title"></h2>
-        <button class="icon-btn sm" id="drawer-close" title="Recolher painel"></button></div>
-      <div class="tab-body" id="tab-body"></div>
-    </div>
+  <!-- painel da barra lateral -->
+  <aside id="panel" hidden aria-label="Painel">
+    <div class="panel-top"><h2 id="panel-title"></h2><button class="icon-btn sm" id="panel-close" title="Fechar painel"></button></div>
+    <div class="panel-body" id="panel-body"></div>
   </aside>
 
+  <!-- ferramentas de desenho (como a barra do Google Earth Pro) -->
+  <div id="toolbar" role="toolbar" aria-label="Ferramentas"></div>
   <div id="banner" hidden></div>
 
+  <!-- propriedades do item selecionado -->
   <aside id="right" hidden>
     <div class="panel-head">
       <span class="kind-dot" id="props-dot"></span>
@@ -59,6 +48,18 @@
     </div>
     <div id="props"></div>
   </aside>
+
+  <!-- controles de navegação (canto inferior direito, como no Google Earth) -->
+  <div id="controls">
+    <button class="ctl" id="ctl-compass" data-tip="Norte para cima (clique) · girar: botão direito + arrastar"></button>
+    <button class="ctl txt" id="ctl-3d" data-tip="Alternar 2D / 3D">3D</button>
+    <button class="ctl" id="ctl-pegman" data-tip="Arraste o bonequinho até uma rua para ver a foto"></button>
+    <div class="ctl-group">
+      <button class="ctl" id="ctl-zin" data-tip="Aproximar"></button>
+      <button class="ctl" id="ctl-zout" data-tip="Afastar"></button>
+    </div>
+    <button class="ctl" id="ctl-full" data-tip="Tela cheia"></button>
+  </div>
 
   <div id="sv" hidden>
     <div class="sv-head">
@@ -73,7 +74,9 @@
     <iframe id="sv-frame" title="Google Street View" referrerpolicy="no-referrer-when-downgrade" allowfullscreen loading="lazy" hidden></iframe>
   </div>
 
+  <img id="watermark" src="brand/logo-updown.png" alt="" width="110" height="30">
   <div id="g-credits" hidden></div>
+  <div id="ctxmenu" hidden></div>
   <footer id="status"></footer>
   <div id="loading"><img src="brand/logo-updown.png" alt="" width="176" height="48"><div class="bar"></div></div>
 
