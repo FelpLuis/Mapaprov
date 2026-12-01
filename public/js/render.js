@@ -1,6 +1,7 @@
 // Converte o projeto em GeoJSON para as camadas 2D e 3D do mapa
 import { KINDS, CABLE_TYPES } from './config.js';
 import { band, circle, dist, lerp, rect } from './geo.js';
+import { iconIdFor, imageKey, anchorOf } from './icons.js';
 
 const SEL = '#00ceff';
 
@@ -38,7 +39,8 @@ export function buildPoints(project, sel) {
     features: project.elements.map((e) => feat({ type: 'Point', coordinates: [e.lng, e.lat] }, {
       ref: e.id, rtype: 'el', kind: e.kind, name: elementLabel(project, e),
       color: elColor(e), sel: sel?.id === e.id ? 1 : 0,
-      icon: `mk-${e.kind}-${elColor(e).slice(1)}${sel?.id === e.id ? '-s' : ''}`,
+      icon: imageKey(iconIdFor(project, e), e.kind, elColor(e), sel?.id === e.id),
+      anchor: anchorOf(iconIdFor(project, e)),
     })),
   };
 }

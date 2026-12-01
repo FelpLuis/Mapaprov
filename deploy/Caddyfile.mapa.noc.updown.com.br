@@ -1,9 +1,20 @@
 # Mapaprov (Fiber 3D) — copie este bloco para o /etc/caddy/Caddyfile do servidor
 # e rode: sudo systemctl reload caddy
 mapa.noc.updown.com.br {
-	root * /opt/mapaprov/public
 	encode zstd gzip
-	file_server
+
+	# ícones do IXC servidos pelo próprio mapa (o navegador não pode usar imagens de outro site no mapa 3D sem CORS)
+	handle_path /ixc-icons/* {
+		rewrite * /images{path}
+		reverse_proxy https://ixc.updown.com.br {
+			header_up Host ixc.updown.com.br
+			header_up -Cookie
+		}
+	}
+	handle {
+		root * /opt/mapaprov/public
+		file_server
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"

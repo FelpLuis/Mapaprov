@@ -6,6 +6,7 @@ import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsag
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
+import { BUILTIN, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
 import { showStreetPhoto, closeStreetPhoto, resizeStreetPhoto, toggleSpatial } from './streetphotos.js';
@@ -135,7 +136,6 @@ map.on('load', () => {
   // objetos 3D só de perto (de longe bastam linhas e pontos: bem mais leve)
   map.addLayer({ id: 'net3d', type: 'fill-extrusion', source: 'net3d', minzoom: 15.5,
     paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-opacity': 0.96 } });
-  addMarkerImages();
   // postes = pontos discretos; demais elementos = pino com a sigla (base do pino no ponto exato)
   map.addLayer({ id: 'points', type: 'circle', source: 'points',
     paint: {
@@ -149,7 +149,7 @@ map.on('load', () => {
   map.addLayer({ id: 'markers', type: 'symbol', source: 'points', minzoom: 15, filter: ['!=', ['get', 'kind'], 'poste'],
     layout: {
       'icon-image': ['get', 'icon'],
-      'icon-anchor': 'bottom',
+      'icon-anchor': ['get', 'anchor'],
       'icon-size': ['interpolate', ['linear'], ['zoom'], 15, ['match', ['get', 'kind'], 'cliente', 0.45, 'marcador', 0.45, 0.6], 17, ['match', ['get', 'kind'], 'cliente', 0.6, 'marcador', 0.6, 0.8], 19, ['match', ['get', 'kind'], 'cliente', 0.75, 'marcador', 0.7, 1]],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
@@ -160,7 +160,7 @@ map.on('load', () => {
     } });
   if (state.hasGlyphs) {
     map.addLayer({ id: 'point-labels', type: 'symbol', source: 'points', minzoom: 16, filter: ['!=', ['get', 'kind'], 'poste'],
-      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': [0, 0.7], 'text-anchor': 'top', 'text-optional': true, 'text-padding': 4 },
+      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': ['case', ['==', ['get', 'anchor'], 'center'], ['literal', [0, 1.3]], ['literal', [0, 0.7]]], 'text-anchor': 'top', 'text-optional': true, 'text-padding': 4 },
       paint: { 'text-color': '#ffffff', 'text-halo-color': '#140058', 'text-halo-width': 2 } });
     map.addLayer({ id: 'cable-labels', type: 'symbol', source: 'cables', minzoom: 17,
       layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
@@ -245,53 +245,28 @@ async function applyGoogleMode() {
 }
 
 /* ------------------------------------------------------------- marcadores ------------------------------------------------------------- */
-const MARK = { pop: 'POP', ceo: 'CEO', cto: 'CTO', reserva: 'RT', cliente: 'house', marcador: 'dot' };
-function markerImage(color, label, selected) {
-  const r = 2, W = 36 * r, H = 46 * r, cx = W / 2, cy = 16 * r, R = 13 * r;
-  const c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = 'rgba(4, 0, 30, .35)';
-  g.beginPath(); g.ellipse(cx, H - 3 * r, 6 * r, 2.2 * r, 0, 0, Math.PI * 2); g.fill();
-  g.beginPath();
-  g.moveTo(cx, H - 3.5 * r);
-  g.bezierCurveTo(cx - 3 * r, H - 12 * r, cx - R, cy + 8 * r, cx - R, cy);
-  g.arc(cx, cy, R, Math.PI, 0);
-  g.bezierCurveTo(cx + R, cy + 8 * r, cx + 3 * r, H - 12 * r, cx, H - 3.5 * r);
-  g.closePath();
-  g.fillStyle = color; g.fill();
-  // cores claras (amarelo, branco, aqua…) usam texto e borda escuros para continuar legíveis
-  const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) / 255);
-  const light = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 0.62;
-  const ink = light ? '#140058' : '#ffffff';
-  g.lineWidth = (selected ? 3.2 : 2) * r; g.strokeStyle = selected ? '#00ceff' : ink; g.stroke();
-  g.fillStyle = ink; g.strokeStyle = ink;
-  if (label === 'house') {
-    g.lineWidth = 2 * r; g.lineJoin = 'round';
-    g.beginPath(); g.moveTo(cx - 6 * r, cy); g.lineTo(cx, cy - 6 * r); g.lineTo(cx + 6 * r, cy); g.stroke();
-    g.fillRect(cx - 4.2 * r, cy - 0.5 * r, 8.4 * r, 6.5 * r);
-  } else if (label === 'dot') {
-    g.beginPath(); g.arc(cx, cy, 4.5 * r, 0, Math.PI * 2); g.fill();
-  } else {
-    g.font = `800 ${(label.length > 2 ? 9 : 11) * r}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(label, cx, cy + 0.5 * r);
-  }
-  return { width: W, height: H, data: new Uint8Array(g.getImageData(0, 0, W, H).data.buffer) };
-}
-// pinos de qualquer cor (ex.: CTO na cor da sua PON) são desenhados na hora em que o mapa pede: mk-<tipo>-<rrggbb>[-s]
+// imagens dos ícones são desenhadas quando o mapa pede (uma por ícone + cor da PON + selecionado)
+const ixcHost = () => siteConfig.ixcHost || 'ixc.updown.com.br';
+const loadingIcons = new Set();
+const failedIcons = new Set();
 map.on('styleimagemissing', (e) => {
-  const m = /^mk-([a-z]+)-([0-9a-f]{6})(-s)?$/.exec(e.id);
-  if (!m || !MARK[m[1]] || map.hasImage(e.id)) return;
-  map.addImage(e.id, markerImage(`#${m[2]}`, MARK[m[1]], !!m[3]), { pixelRatio: 2 });
-});
-function addMarkerImages() {
-  for (const [k, label] of Object.entries(MARK)) {
-    const color = KINDS[k].color;
-    if (!map.hasImage(`mk-${k}`)) map.addImage(`mk-${k}`, markerImage(color, label, false), { pixelRatio: 2 });
-    if (!map.hasImage(`mk-${k}-sel`)) map.addImage(`mk-${k}-sel`, markerImage(color, label, true), { pixelRatio: 2 });
+  const k = parseKey(e.id);
+  if (!k || map.hasImage(e.id)) return;
+  if (!isAsyncIcon(k.id)) {
+    const c = syncIconCanvas(k.id, k.color, k.sel);
+    if (c) map.addImage(e.id, toImageData(c), { pixelRatio: 2 });
+    return;
   }
-}
+  if (loadingIcons.has(e.id)) return;
+  loadingIcons.add(e.id);
+  iconCanvas(store.project, k.id, null, k.color, k.sel, ixcHost())
+    .then((c) => toImageData(c))
+    .catch(() => {
+      if (!failedIcons.has(k.id)) { failedIcons.add(k.id); toast(`Não foi possível carregar o ícone ${k.id.slice(2, 80)}. Use "Enviar imagem" no seletor de ícones.`, 'warn', 8000); }
+      return toImageData(badgeCanvas('alerta', k.color, k.sel));
+    })
+    .then((img) => { if (!map.hasImage(e.id)) map.addImage(e.id, img, { pixelRatio: 2 }); refreshMap(); });
+});
 
 /* --------------------------------------------------------- fotos de rua ----------------------------------------------------------- */
 // Ordem: Google Street View embutido (se houver chave) → Mapillary embutido (gratuito) → Street View do Google numa janela ao lado (gratuito)
@@ -1177,6 +1152,10 @@ function renderElementProps(e) {
       ['cto', 'ceo', 'pop', 'cliente'].includes(e.kind) ? field('PON', bindInput(P, 'pon'), 'ex.: OLT1 0/1/3') : h('span'),
       field(P.corOrigem === 'cabo' ? 'Cor no mapa (do cabo da PON)' : 'Cor no mapa', h('div', { class: 'row' }, colorInp,
         P.cor ? h('button', { class: 'btn xs', title: 'Voltar à cor padrão do tipo', onclick: () => { store.checkpoint(); delete P.cor; store.changed('props'); } }, 'padrão') : null))),
+    field('Ícone no mapa', h('div', { class: 'row', style: { flexWrap: 'nowrap' } },
+      iconPreviewImg(iconIdFor(store.project, e), e.kind, elColor(e)),
+      h('button', { class: 'btn xs', onclick: () => pickIcon(e.kind, iconIdFor(store.project, e), (id) => { store.checkpoint(); P.icone = id; store.changed('props'); }) }, 'Trocar'),
+      P.icone ? h('button', { class: 'btn xs', title: 'Usar o ícone do tipo', onclick: () => { store.checkpoint(); delete P.icone; store.changed('props'); } }, 'do tipo') : null)),
     samePon.length ? h('button', { class: 'btn xs', style: { marginBottom: '12px' }, onclick: () => {
       store.checkpoint(); for (const x of samePon) x.props.cor = elColor(e); store.changed();
       toast(`Cor aplicada a ${samePon.length} elementos da PON ${P.pon}.`);
@@ -1455,6 +1434,17 @@ function stylePanel() {
     check('Ruas com fotos (verde) ao usar a foto da rua', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em Ajustes.', 'warn'); setMlyCoverage(v2); }, '#05cb63'),
     h('h4', null, 'Rede'),
     field('Tamanho dos objetos 3D (postes, caixas, cabos)', scale),
+    h('h4', null, 'Ícones por tipo'),
+    ...['pop', 'ceo', 'cto', 'reserva', 'cliente', 'marcador'].map((k) => {
+      const p = store.project;
+      const cur = p.kindIcons?.[k] || DEFAULT_KIND_ICON[k];
+      return h('div', { class: 'row', style: { marginBottom: '6px', flexWrap: 'nowrap' } },
+        iconPreviewImg(cur, k, KINDS[k].color),
+        h('span', { style: { flex: 1, minWidth: 0 } }, KINDS[k].label),
+        h('button', { class: 'btn xs', onclick: () => pickIcon(k, cur, (id) => { store.checkpoint(); p.kindIcons = { ...(p.kindIcons || {}), [k]: id }; store.changed(); renderTab(); }) }, 'Trocar'),
+        p.kindIcons?.[k] ? h('button', { class: 'btn xs', title: 'Voltar ao padrão', onclick: () => { store.checkpoint(); delete p.kindIcons[k]; store.changed(); renderTab(); } }, '↺') : null);
+    }),
+    h('button', { class: 'btn block', style: { marginTop: '6px' }, onclick: useKmzIcons }, 'Usar os ícones que vieram no KMZ (IXC)'),
   ];
 }
 
@@ -1941,6 +1931,83 @@ function colorReport(r = lastColors?.r, unresolved = lastColors?.unresolved) {
       h('button', { class: 'btn primary', onclick: () => copyText(sample) }, icon('copy', 16), 'Copiar trecho do KML'))));
 }
 
+/* ----------------------------------------------------------- seletor de ícones ----------------------------------------------------------- */
+
+function ixcIconUrls() {
+  const base = `https://${ixcHost()}/images/`;
+  const known = new Set([`${base}caixa-emenda.png`, `${base}caixa-atendimento.png`]);
+  for (const e of store.project.elements) if (e.props.kmlIcon) known.add(e.props.kmlIcon);
+  for (const u of siteConfig.icons || []) known.add(typeof u === 'string' ? u : u.url);
+  return [...known].slice(0, 60);
+}
+
+function iconTile(id, label, kind, current, onPick, extra) {
+  const img = h('img', { alt: '', width: 40, height: 40, style: 'width:40px;height:40px;object-fit:contain' });
+  iconPreview(store.project, id, kind, KINDS[kind]?.color || '#2563eb', ixcHost()).then((u) => { if (u) img.src = u; else img.replaceWith(h('span', { class: 'muted', style: 'height:40px;display:flex;align-items:center;font-size:11px' }, 'não carregou')); });
+  return h('div', { class: `icon-tile${id === current ? ' active' : ''}`, title: label },
+    h('button', { onclick: () => onPick(id) }, img, h('span', null, label)), extra || null);
+}
+
+function pickIcon(kind, current, onPick) {
+  let m = null;
+  const pick = (id) => { m?.close(); onPick(id); };
+  const body = h('div', null);
+  const render = () => {
+    const p = store.project;
+    clear(body,
+      h('h4', null, 'Biblioteca'),
+      h('div', { class: 'icon-grid' },
+        iconTile('pin', 'Pino com sigla', kind, current, pick),
+        ...Object.entries(BUILTIN).map(([k, v]) => iconTile(`b:${k}`, v.label, kind, current, pick))),
+      h('h4', null, 'Ícones do IXC'),
+      h('p', { class: 'muted', style: 'font-size:12px;margin:-4px 0 8px' }, `Vêm do seu IXC (${ixcHost()}) pelo próprio servidor do mapa, incluindo os ícones dos KMZ importados.`),
+      h('div', { class: 'icon-grid' }, ixcIconUrls().map((u) => iconTile(`x:${u}`, decodeURIComponent(u.split('/').pop()).replace(/\.[a-z]+$/i, ''), kind, current, pick))),
+      h('h4', null, 'Seus ícones'),
+      h('div', { class: 'icon-grid' },
+        ...(p.icons || []).map((ic) => iconTile(`u:${ic.id}`, ic.name, kind, current, pick,
+          h('button', { class: 'icon-del', title: 'Remover ícone', onclick: () => { store.checkpoint(); p.icons = p.icons.filter((x) => x !== ic); store.changed(); render(); } }, '✕')))),
+      h('div', { class: 'row', style: { marginTop: '10px' } },
+        h('button', { class: 'btn primary', onclick: async () => {
+          const f = await pickFile('image/png,image/jpeg,image/webp,image/svg+xml');
+          if (!f) return;
+          try {
+            const data = await readIconFile(f);
+            store.checkpoint();
+            p.icons = [...(p.icons || []), { id: uid('i'), name: f.name.replace(/\.[a-z]+$/i, ''), data }];
+            store.changed();
+            render();
+          } catch (err) { toast(`Imagem inválida: ${err.message}`, 'error'); }
+        } }, '+ Enviar imagem'),
+        h('button', { class: 'btn', onclick: () => {
+          const u = prompt('Endereço da imagem (PNG/SVG). Do seu IXC: https://' + ixcHost() + '/images/…');
+          if (u && /^https?:\/\/|^[\w./-]+\.(png|svg|jpe?g|webp)$/i.test(u.trim())) pick(`x:${u.trim()}`);
+        } }, 'Por endereço…')),
+      h('p', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, 'Imagens de outros sites só funcionam se o site permitir (CORS). Se não carregar, baixe a imagem e use "Enviar imagem".'));
+  };
+  render();
+  m = modal(`Ícone · ${KINDS[kind]?.label || 'item'}`, body, { wide: false });
+}
+
+// usa nos tipos os ícones que vieram no KMZ (o mais comum de cada tipo)
+function useKmzIcons() {
+  const p = store.project;
+  const by = {};
+  for (const e of p.elements) if (e.props.kmlIcon) { by[e.kind] ||= {}; by[e.kind][e.props.kmlIcon] = (by[e.kind][e.props.kmlIcon] || 0) + 1; }
+  const kinds = Object.keys(by);
+  if (!kinds.length) { toast('Os pontos importados não trazem ícone no KMZ.', 'warn'); return; }
+  store.checkpoint();
+  p.kindIcons = { ...(p.kindIcons || {}) };
+  for (const k of kinds) p.kindIcons[k] = `x:${Object.entries(by[k]).sort((a, b) => b[1] - a[1])[0][0]}`;
+  store.changed();
+  toast(`Ícones do KMZ aplicados a: ${kinds.map((k) => KINDS[k].short).join(', ')}.`);
+}
+
+function iconPreviewImg(id, kind, color) {
+  const img = h('img', { alt: '', width: 30, height: 30, style: 'width:30px;height:30px;object-fit:contain;flex:none' });
+  iconPreview(store.project, id, kind, color, ixcHost()).then((u) => { if (u) img.src = u; });
+  return img;
+}
+
 // projeto já importado: caixas sem cor própria herdam a cor do cabo (PON) que chega nelas
 function colorBoxesFromCables() {
   const p = store.project;
@@ -2016,7 +2083,27 @@ async function exportKml(fmt, gid = null) {
   const g = gid && store.group(gid);
   const p = g ? { ...all, name: g.name, elements: all.elements.filter((e) => e.pid === gid), cables: all.cables.filter((c) => c.pid === gid) } : { ...all, name: all.groups.length > 1 ? 'Projetos FTTH' : all.groups[0].name };
   const opts = { cableLength: (c) => cableLength(all, c).total };
-  if (fmt === 'kmz') download(`${slug(p.name)}.kmz`, await toKmz(p, opts));
+  if (fmt === 'kmz') {
+    // cada ícone (desenho + cor da PON) vira um PNG dentro do KMZ
+    const files = new Map(), hrefOf = new Map(), byEl = new Map();
+    for (const e of p.elements) {
+      if (e.kind === 'poste') continue;
+      const id = iconIdFor(all, e), color = elColor(e), key = `${id}|${e.kind}|${color}`;
+      if (!hrefOf.has(key)) {
+        try {
+          const c = await iconCanvas(all, id === 'pin' ? `pin:${e.kind}` : id, e.kind, color, false, ixcHost());
+          const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+          const path = `files/icone-${hrefOf.size + 1}.png`;
+          files.set(path, blob);
+          hrefOf.set(key, { href: path, bottom: anchorOf(id) === 'bottom' });
+        } catch { hrefOf.set(key, null); }
+      }
+      byEl.set(e.id, hrefOf.get(key));
+    }
+    opts.files = files;
+    opts.iconHref = (e) => byEl.get(e.id) || null;
+    download(`${slug(p.name)}.kmz`, await toKmz(p, opts));
+  }
   else download(`${slug(p.name)}.kml`, toKml(p, opts), 'application/vnd.google-earth.kml+xml');
 }
 

@@ -109,6 +109,11 @@ A pasta `public/modelos/` fica fora do git.
 - **Vários projetos ao mesmo tempo**: cada KML/KMZ aberto com *+ Abrir KML/KMZ* vira uma pasta própria em Projetos.
   O projeto ★ (ativo) recebe os itens desenhados; botão direito na pasta para tornar ativo, renomear, exportar
   só aquele projeto, ocultar ou fechar. Abrir de novo um arquivo que já está aberto não duplica nada.
+- **Ícones personalizados**: *Estilo → Ícones por tipo* (ex.: toda CEO com o ícone de caixa de emenda) ou, num item,
+  *Ícone no mapa → Trocar*. Há uma biblioteca pronta (caixa de emenda, CTO, splitter, POP/OLT, armário, DIO, poste,
+  reserva, cliente, ONU, prédio, torre…) desenhada na cor da PON, os **ícones do IXC** (incluindo os que vêm no KMZ)
+  e a opção de **enviar sua própria imagem**. *Usar os ícones que vieram no KMZ* aplica os ícones do IXC por tipo.
+  O KMZ exportado leva os ícones junto.
 - **Mover itens**: com *Selecionar* (V), arraste qualquer pino, caixa ou poste (os cabos acompanham). Solta uma
   CTO/CEO/reserva em cima de um poste e ela se instala nele. `Esc` durante o arrasto cancela. Também há
   *botão direito → Mover para…*.
