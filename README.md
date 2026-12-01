@@ -95,7 +95,20 @@ O jeito de ter Cubatão em 3D fotorrealista sem pagar API é um levantamento com
 
 A pasta `public/modelos/` fica fora do git.
 
-## Uso
+## Uso (layout no estilo Google Earth)
+
+- **Barra lateral esquerda**: Pesquisar, **Projetos** (árvore de pastas como os "Locais" do Google Earth),
+  **Estilo** (Mapa / Satélite / Realista 3D), **Camadas** (3D das fotos, modelos de drone, dados da cidade, plantas),
+  **Materiais**, Ajuda e Ajustes (chaves de API).
+- **Projetos**: marque/desmarque para mostrar ou ocultar pastas e itens; **clique** seleciona, **duplo clique** voa até o item,
+  **botão direito** abre o menu (voar até, propriedades, diagrama de fusões, foto da rua, ocultar, excluir).
+- **Barra de ferramentas no topo**: selecionar, POP, CEO, CTO, poste, reserva, cliente, marcador, cabo, drop, medir,
+  foto da rua, desfazer/refazer.
+- **Botão direito no mapa**: adicionar qualquer elemento naquele ponto, lançar cabo, medir, foto da rua,
+  montar 3D das fotos, copiar coordenadas.
+- **Canto inferior direito**: bússola (clique = norte para cima), 2D/3D, **bonequinho** (arraste até uma rua para ver a foto),
+  zoom e tela cheia.
+- **Rodapé**: altitude da câmera e coordenadas do cursor (graus, minutos e segundos), como no Google Earth.
 
 | Tecla | Ação |
 |---|---|
@@ -104,14 +117,14 @@ A pasta `public/modelos/` fica fora do git.
 | `D` | Drop para cliente |
 | `P` `E` `C` `O` `R` `L` `M` | POP, CEO, CTO, Poste, Reserva, Cliente, Marcador |
 | `N` | Medir distância |
-| `S` | Street View no ponto clicado |
+| `S` | Foto da rua no ponto clicado |
 | `Del` | Excluir seleção |
 | `Ctrl+Z` / `Ctrl+Y` | Desfazer / refazer |
 | Botão direito + arrastar | Girar e inclinar o 3D |
 
 Cabo selecionado: arraste os pontos brancos; `Shift+clique` no cabo insere ponto; `Alt+clique` em um ponto remove.
 
-O projeto fica salvo **no navegador de quem está usando**. Para guardar ou compartilhar, use *Salvar (.json)* ou exporte em KMZ.
+O projeto fica salvo **no navegador de quem está usando**. Para guardar ou compartilhar, use *Projetos → … → Salvar arquivo do projeto* ou exporte em KMZ.
 
 ## Instalação no servidor (190.111.110.13)
 

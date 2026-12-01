@@ -41,7 +41,7 @@ const state = {
   measure: [],
   drag: null,
   overlayEdit: null,       // id da imagem de planta em ajuste
-  tab: prefs.drawerTab || 'layers',
+  tab: ['places', 'style', 'layers', 'bom', 'help', 'settings'].includes(prefs.drawerTab) ? prefs.drawerTab : 'places',
   hasGlyphs: false,
   basemapOk: false,
 };
@@ -72,8 +72,8 @@ const map = new maplibregl.Map({
   container: 'map',
   style,
   center: v.center || CITY.center,
-  zoom: v.zoom ?? CITY.zoom,
-  pitch: v.pitch ?? 50,
+  zoom: v.zoom ?? (firstRun ? 10.5 : CITY.zoom),
+  pitch: v.pitch ?? (firstRun ? 0 : 50),
   bearing: v.bearing ?? CITY.bearing,
   maxPitch: 80,
   hash: false,
@@ -84,9 +84,7 @@ const map = new maplibregl.Map({
   fadeDuration: 120,
   refreshExpiredTiles: false,
 });
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
-map.addControl(new maplibregl.FullscreenControl(), 'top-right');
 window.fiberMap = map; // útil para depuração no console
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -184,6 +182,8 @@ map.on('load', () => {
   if (prefs.google3d) applyGoogleMode();
   if (allModels().length) drawModels().catch((err) => toast(`Modelos 3D: ${err.message}`, 'error'));
   hideLoading();
+  // primeira visita: chega voando até Cubatão, como no Google Earth
+  if (firstRun) setTimeout(() => map.flyTo({ center: CITY.center, zoom: 16.5, pitch: 58, bearing: -20, duration: 5000, essential: true }), 500);
 });
 
 function hideLoading() {
@@ -392,7 +392,7 @@ function addMapillaryCoverage() {
 
 // as ruas com foto só aparecem enquanto a ferramenta de foto/Street View está em uso (mapa limpo no resto do tempo)
 function syncCoverage() {
-  const on = prefs.mlyCoverage && (state.tool === 'streetview' || !sv.hidden);
+  const on = prefs.mlyCoverage && (state.tool === 'streetview' || !sv.hidden || state.pegDrag);
   if (map.getLayer('mly-seq')) map.setLayoutProperty('mly-seq', 'visibility', on ? 'visible' : 'none');
 }
 
@@ -440,14 +440,14 @@ async function buildPhoto3D(bounds) {
     toast(`3D das fotos: ${err.message}`, 'error', 7000);
   } finally {
     photo3d.busy = false;
-    if (state.tab === 'layers') renderTabSoon();
+    renderTabSoon();
   }
 }
 
 function clearPhoto3D() {
   photo3d.clouds = []; photo3d.points = 0; photo3d.photos = 0; photo3d.status = '';
   drawPhoto3D();
-  if (state.tab === 'layers') renderTabSoon();
+  renderTabSoon();
 }
 
 // modelos 3D próprios (ex.: levantamento com drone processado no WebODM, exportado como 3D Tiles)
@@ -478,12 +478,10 @@ function applyBaseMode(mode, { fly = true } = {}) {
   }
   if (fly && mode === 'real') map.easeTo({ pitch: 65, zoom: Math.max(map.getZoom(), 17), duration: 900 });
   syncModeButtons();
-  if (state.tab === 'layers') renderTabSoon();
+  renderTabSoon();
 }
 
-function syncModeButtons() {
-  for (const b of document.querySelectorAll('.seg button')) b.classList.toggle('active', b.dataset.mode === prefs.baseMode);
-}
+function syncModeButtons() { renderTabSoon(); }
 
 function applyTerrain() {
   if (prefs.terrain) map.setTerrain({ source: 'dem', exaggeration: Number(prefs.exaggeration) || 1 });
@@ -515,7 +513,7 @@ const applyLabels = applyBaseLayers;
 function visibleProject() {
   const p = store.project;
   const hk = new Set(prefs.hiddenKinds), hc = new Set(prefs.hiddenCables);
-  return { ...p, elements: p.elements.filter((e) => !hk.has(e.kind)), cables: p.cables.filter((c) => !hc.has(c.props.tipo)) };
+  return { ...p, elements: p.elements.filter((e) => !hk.has(e.kind) && !e.hidden), cables: p.cables.filter((c) => !hc.has(c.props.tipo) && !c.hidden) };
 }
 
 let refreshQueued = false;
@@ -576,7 +574,7 @@ store.on((what) => {
   refreshMap(what === 'drag');
   if (what !== 'drag') {
     renderProps();
-    if (prefs.drawerOpen && ['list', 'bom', 'layers', 'project'].includes(state.tab)) renderTabSoon();
+    if (prefs.drawerOpen && ['places', 'bom', 'layers'].includes(state.tab)) renderTabSoon();
     syncUndo();
     markSaved();
   }
@@ -658,35 +656,76 @@ map.on('click', (ev) => {
     select_(hit);
     return;
   }
-  if (t.startsWith('add:')) {
-    const kind = t.slice(4);
-    store.checkpoint();
-    let pos = ll;
-    const extra = {};
-    if (['cto', 'ceo', 'reserva'].includes(kind)) {
-      const pole = snapAt(p, 16);
-      if (pole?.kind === 'poste') { pos = [pole.lng, pole.lat]; extra.poste = pole.id; }
-    }
-    const e = makeElement(kind, pos);
-    // caixa colocada em cima de um poste: os cabos que passam pelo poste passam a passar pela caixa
-    if (extra.poste) for (const c of store.project.cables) c.nodes = c.nodes.map((n) => (n === extra.poste ? e.id : n));
-    store.changed();
-    select_({ type: 'el', id: e.id });
-    return;
-  }
+  if (t.startsWith('add:')) { addElementAt(t.slice(4), p, ll); return; }
   if (t === 'cable' || t === 'drop') { addDraftPoint(p, ll); return; }
   if (t === 'measure') { state.measure.push(ll); renderBanner(); refreshDraft(); }
   if (t === 'streetview') { const hit = pickAt(p); const e = hit?.type === 'el' ? store.el(hit.id) : null; openStreetView(e ? [e.lng, e.lat] : ll, e?.name); }
 });
 
+function addElementAt(kind, p, ll) {
+  store.checkpoint();
+  let pos = ll;
+  const extra = {};
+  if (['cto', 'ceo', 'reserva'].includes(kind)) {
+    const pole = snapAt(p, 16);
+    if (pole?.kind === 'poste') { pos = [pole.lng, pole.lat]; extra.poste = pole.id; }
+  }
+  const e = makeElement(kind, pos);
+  // caixa colocada em cima de um poste: os cabos que passam pelo poste passam a passar pela caixa
+  if (extra.poste) for (const c of store.project.cables) c.nodes = c.nodes.map((n) => (n === extra.poste ? e.id : n));
+  store.changed();
+  select_({ type: 'el', id: e.id });
+  return e;
+}
+
 map.on('dblclick', (ev) => {
   if (state.tool === 'cable' || state.tool === 'drop') { ev.preventDefault(); finishCable(); }
   if (state.tool === 'measure') { ev.preventDefault(); }
+  if (state.tool === 'select') {
+    // duplo clique num item voa até ele (como no Google Earth)
+    const hit = pickAt(ev.point);
+    if (hit) { ev.preventDefault(); flyToSel(hit); }
+  }
 });
 
+// botão direito: menu de contexto (se o botão direito foi arrastado, era giro da câmera)
+let rightDown = null;
+map.on('mousedown', (ev) => { if (ev.originalEvent.button === 2) rightDown = ev.point; });
 map.on('contextmenu', (ev) => {
-  if (state.draft) { ev.preventDefault(); undoDraftPoint(); }
+  ev.preventDefault();
+  if (state.draft) { undoDraftPoint(); return; }
+  if (rightDown && Math.hypot(ev.point.x - rightDown.x, ev.point.y - rightDown.y) > 4) return;
+  const oe = ev.originalEvent;
+  const ll = [ev.lngLat.lng, ev.lngLat.lat];
+  const hit = pickAt(ev.point);
+  if (hit) { select_(hit); itemMenu(hit, oe.clientX, oe.clientY); return; }
+  showMenu(oe.clientX, oe.clientY, [
+    'Adicionar aqui',
+    ...['pop', 'ceo', 'cto', 'poste', 'reserva', 'cliente', 'marcador'].map((k) => ({ label: KINDS[k].label, color: KINDS[k].color, fn: () => addElementAt(k, ev.point, ll) })),
+    '-',
+    { label: 'Lançar cabo a partir daqui', icon: 'cable', fn: () => { setTool('cable'); addDraftPoint(ev.point, ll); } },
+    { label: 'Medir a partir daqui', icon: 'measure', fn: () => { setTool('measure'); state.measure.push(ll); renderBanner(); refreshDraft(); } },
+    { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(ll) },
+    { label: 'Montar 3D das fotos aqui', icon: 'cube', fn: () => { const d = 0.0035; buildPhoto3D([ll[0] - d, ll[1] - d, ll[0] + d, ll[1] + d]); } },
+    '-',
+    { label: 'Centralizar aqui', icon: 'target', fn: () => map.easeTo({ center: ll, duration: 600 }) },
+    { label: `Copiar ${ll[1].toFixed(6)}, ${ll[0].toFixed(6)}`, icon: 'copy', fn: () => copyText(`${ll[1].toFixed(6)}, ${ll[0].toFixed(6)}`) },
+  ]);
 });
+
+function copyText(t) {
+  navigator.clipboard?.writeText(t).then(() => toast(`Copiado: ${t}`), () => toast(t));
+}
+
+function flyToSel(sel) {
+  if (sel.type === 'el') {
+    const e = store.el(sel.id);
+    if (e) map.flyTo({ center: [e.lng, e.lat], zoom: Math.max(map.getZoom(), 19), pitch: 60, speed: 1.1, curve: 1.5, essential: true });
+  } else {
+    const c = store.cable(sel.id);
+    if (c) fit(c.coords);
+  }
+}
 
 function addDraftPoint(point, ll) {
   const d = state.draft;
@@ -867,6 +906,20 @@ function throttledStatus() { const n = performance.now(); if (n - stT > 120) { s
 let totalsKey = '', totalsText = '';
 let savedAt = null;
 function markSaved() { savedAt = new Date(); }
+const dms = (v, neg, pos) => {
+  const a = Math.abs(v), d = Math.floor(a), mf = (a - d) * 60, m = Math.floor(mf), sec = (mf - m) * 60;
+  return `${d}°${String(m).padStart(2, '0')}'${sec.toFixed(1).padStart(4, '0')}"${v < 0 ? neg : pos}`;
+};
+// altitude aproximada da câmera (como o "Câmera: … m" do Google Earth)
+function cameraAltitude() {
+  const lat = map.getCenter().lat;
+  const mpp = (40075016.686 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** map.getZoom());
+  const H = map.getCanvas().clientHeight;
+  let fov = map.transform?.fov ?? 36.87;
+  if (fov < 3.2) fov = (fov * 180) / Math.PI;
+  const dist = ((H / 2) * mpp) / Math.tan(((fov / 2) * Math.PI) / 180);
+  return dist * Math.cos((map.getPitch() * Math.PI) / 180);
+}
 function updateStatus() {
   const c = state.cursor;
   const p = store.project;
@@ -875,13 +928,19 @@ function updateStatus() {
     totalsKey = key;
     totalsText = `${p.elements.length} elementos · ${p.cables.length} cabos · ${fmtM(p.cables.reduce((t, x) => t + lineLength(x.coords), 0))}`;
   }
-  const parts = [];
-  if (c) parts.push(h('span', null, `${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}`));
-  parts.push(h('span', null, 'zoom ', h('b', null, map.getZoom().toFixed(1))));
-  parts.push(h('span', null, totalsText));
-  parts.push(h('span', { class: `save${savedAt ? ' ok' : ''}` }, savedAt ? `salvo no navegador ${savedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'salvo automaticamente no navegador'));
+  const parts = [
+    h('span', { class: `save${savedAt ? ' ok' : ''}` }, savedAt ? `Salvo no navegador às ${savedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Salvo automaticamente no navegador'),
+    h('span', null, totalsText),
+    h('span', null, `Câmera: ${fmtM(cameraAltitude())}`),
+  ];
+  if (c) {
+    parts.push(h('span', null, `${dms(c.lat, 'S', 'N')}  ${dms(c.lng, 'O', 'L')}`));
+    const z = prefs.terrain ? map.queryTerrainElevation?.(c) : null;
+    if (z != null) parts.push(h('span', null, `alt. ${Math.round(z / (Number(prefs.exaggeration) || 1))} m`));
+  }
   statusEl.replaceChildren(...parts);
 }
+map.on('move', throttledStatus);
 
 /* --------------------------------------------------------------- banner -------------------------------------------------------------- */
 
@@ -1077,28 +1136,31 @@ function fit(coords) {
   if (b) map.fitBounds(b, { padding: 80, maxZoom: 19, pitch: map.getPitch() });
 }
 
-/* --------------------------------------------------------------- abas ---------------------------------------------------------------- */
+/* ------------------------------------------------ barra lateral e painéis (como o Google Earth) ------------------------------------------------ */
 
-const tabBody = document.getElementById('tab-body');
-const drawer = document.getElementById('drawer');
-const drawerTitle = document.getElementById('drawer-title');
-const TABS = [
-  ['layers', 'layers', 'Camadas'],
-  ['project', 'folder', 'Projeto e IXC'],
-  ['list', 'list', 'Elementos'],
-  ['bom', 'bom', 'Materiais e sinal'],
-  ['help', 'help', 'Como usar'],
-];
-const tabsEl = document.getElementById('tabs');
-for (const [id, ic, label] of TABS) {
-  tabsEl.appendChild(h('button', { dataset: { tab: id, tip: label }, 'aria-label': label, onclick: () => openTab(id) }, icon(ic, 20)));
-}
-document.getElementById('drawer-close').appendChild(icon('chevronLeft', 18));
-document.getElementById('drawer-close').onclick = () => setDrawer(false);
+const panel = document.getElementById('panel');
+const panelBody = document.getElementById('panel-body');
+const panelTitle = document.getElementById('panel-title');
+const PANELS = {
+  places: ['folder', 'Projetos', 'Projetos'],
+  style: ['map', 'Estilo do mapa', 'Estilo'],
+  layers: ['layers', 'Camadas e dados', 'Camadas'],
+  bom: ['bom', 'Materiais e sinal', 'Materiais'],
+  help: ['help', 'Como usar', 'Ajuda'],
+  settings: ['settings', 'Configurações', 'Ajustes'],
+};
+const railBtn = (id, ic, label, onclick) => h('button', { class: 'rail-btn', dataset: { panel: id }, 'aria-label': label, onclick },
+  h('span', { class: 'ico-wrap' }, icon(ic, 22)), label);
+document.getElementById('rail-items').append(
+  railBtn('search', 'search', 'Pesquisar', () => { searchInp.focus(); searchInp.select(); }),
+  ...['places', 'style', 'layers', 'bom'].map((id) => railBtn(id, PANELS[id][0], PANELS[id][2], () => openTab(id))));
+document.getElementById('rail-bottom').append(...['help', 'settings'].map((id) => railBtn(id, PANELS[id][0], PANELS[id][2], () => openTab(id))));
+document.getElementById('panel-close').appendChild(icon('close', 18));
+document.getElementById('panel-close').onclick = () => setDrawer(false);
 
 function setDrawer(open) {
   prefs.drawerOpen = open; savePrefs();
-  drawer.classList.toggle('open', open);
+  panel.hidden = !open;
   syncTabs();
   if (open) renderTab();
 }
@@ -1108,49 +1170,53 @@ function openTab(id) {
   setDrawer(true);
 }
 function syncTabs() {
-  for (const b of tabsEl.querySelectorAll('button')) b.classList.toggle('active', prefs.drawerOpen && b.dataset.tab === state.tab);
-  drawerTitle.textContent = TABS.find((t) => t[0] === state.tab)?.[2] || '';
+  for (const b of document.querySelectorAll('.rail-btn[data-panel]')) b.classList.toggle('active', prefs.drawerOpen && b.dataset.panel === state.tab);
+  panelTitle.textContent = PANELS[state.tab]?.[1] || '';
 }
-
 function renderTab() {
   clearTimeout(tabTimer);
   if (!prefs.drawerOpen) return;
-  const t = state.tab;
   syncTabs();
-  const st = tabBody.scrollTop;
-  if (t === 'layers') clear(tabBody, layersTab());
-  else if (t === 'project') clear(tabBody, projectTab());
-  else if (t === 'list') clear(tabBody, listTab());
-  else if (t === 'bom') clear(tabBody, bomTab());
-  else clear(tabBody, helpTab());
-  tabBody.scrollTop = st;
+  const st = panelBody.scrollTop;
+  const fn = { places: placesPanel, style: stylePanel, layers: layersPanel, bom: bomTab, help: helpTab, settings: settingsPanel }[state.tab] || placesPanel;
+  clear(panelBody, fn());
+  panelBody.scrollTop = st;
 }
 
-/* ---------------------------------------------------------------- dock ---------------------------------------------------------------- */
+/* --------------------------------------------- barra de ferramentas (como a do Google Earth Pro) --------------------------------------------- */
 
-const dock = document.getElementById('dock');
-const DOCK = [
+const toolbar = document.getElementById('toolbar');
+const TOOLS = [
   ['select', 'select', 'Selecionar e mover', 'V'],
-  ['measure', 'measure', 'Medir distância', 'N'],
-  ['streetview', 'streetview', 'Foto da rua / Street View', 'S'],
-  '-', 'CABOS',
+  '|',
+  ...KIND_ORDER.map((k) => [`add:${k}`, k, `Adicionar ${KINDS[k].label}`, KINDS[k].key, () => KINDS[k].color]),
+  '|',
   ['cable', 'cable', 'Lançar cabo', 'K', () => CABLE_TYPES[prefs.cableTipo].color],
   ['drop', 'drop', 'Drop até o cliente', 'D', () => CABLE_TYPES.drop.color],
-  '-', 'REDE',
-  ...KIND_ORDER.map((k) => [`add:${k}`, k, KINDS[k].label, KINDS[k].key, () => KINDS[k].color]),
+  '|',
+  ['measure', 'measure', 'Medir distância', 'N'],
+  ['streetview', 'streetview', 'Foto da rua', 'S'],
+  '|', 'undo', 'redo',
 ];
-function renderDock() {
-  document.getElementById('btn-sv').classList.toggle('active', state.tool === 'streetview');
-  clear(dock, DOCK.map((d) => {
-    if (d === '-') return h('div', { class: 'dock-sep' });
-    if (typeof d === 'string') return h('div', { class: 'dock-label' }, d);
-    const [tool, ic, label, key, color] = d;
-    return h('button', { class: `dock-btn${state.tool === tool ? ' active' : ''}`, dataset: { tip: label, key }, 'aria-label': label, onclick: () => setTool(state.tool === tool && tool !== 'select' ? 'select' : tool) },
-      icon(ic, 21), color ? h('span', { class: 'dot', style: { background: color() } }) : null);
+let undoBtn = null, redoBtn = null;
+function renderToolbar() {
+  document.getElementById('ctl-pegman').classList.toggle('active', state.tool === 'streetview');
+  clear(toolbar, TOOLS.map((t) => {
+    if (t === '|') return h('span', { class: 'tb-sep' });
+    if (t === 'undo') return (undoBtn = h('button', { class: 'tb-btn', dataset: { tip: 'Desfazer', key: 'Ctrl+Z' }, 'aria-label': 'Desfazer', onclick: () => store.undo() }, icon('undo', 19)));
+    if (t === 'redo') return (redoBtn = h('button', { class: 'tb-btn', dataset: { tip: 'Refazer', key: 'Ctrl+Y' }, 'aria-label': 'Refazer', onclick: () => store.redo() }, icon('redo', 19)));
+    const [tool, ic, label, key, color] = t;
+    return h('button', { class: `tb-btn${state.tool === tool ? ' active' : ''}`, dataset: { tip: label, key }, 'aria-label': label,
+      onclick: () => setTool(state.tool === tool && tool !== 'select' ? 'select' : tool) },
+    icon(ic, 20), color ? h('span', { class: 'dot', style: { background: color() } }) : null);
   }));
+  syncUndo();
 }
+const renderDock = renderToolbar;
+function syncUndo() { if (!undoBtn) return; undoBtn.disabled = !store.history.length; redoBtn.disabled = !store.future.length; }
 
-// dicas flutuantes (dock, trilho e botões com data-tip)
+/* ------------------------------------------------------------------ dicas ------------------------------------------------------------------ */
+
 const tip = h('div', { class: 'tip' });
 document.body.appendChild(tip);
 document.addEventListener('mouseover', (e) => {
@@ -1158,27 +1224,73 @@ document.addEventListener('mouseover', (e) => {
   if (!t) { tip.classList.remove('show'); return; }
   const r = t.getBoundingClientRect();
   clear(tip, t.dataset.tip, t.dataset.key ? h('kbd', null, t.dataset.key) : null);
-  const toLeft = !!t.closest('#tabs') || r.right + 260 > window.innerWidth;
-  tip.style.top = `${t.closest('.sv-head') ? r.bottom + 8 : r.top + r.height / 2 - 14}px`;
-  tip.style.left = `${toLeft ? r.left - 8 : r.right + 10}px`;
-  tip.style.transform = toLeft ? 'translateX(-100%)' : '';
   tip.classList.add('show');
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x, y;
+  if (t.closest('#toolbar') || t.closest('.sv-head')) { x = r.left + r.width / 2 - tw / 2; y = r.bottom + 8; }
+  else if (t.closest('#controls')) { x = r.left - tw - 10; y = r.top + r.height / 2 - th / 2; }
+  else { x = r.right + 10; y = r.top + r.height / 2 - th / 2; }
+  tip.style.left = `${Math.max(6, Math.min(window.innerWidth - tw - 6, x))}px`;
+  tip.style.top = `${Math.max(6, y)}px`;
 });
 document.addEventListener('mousedown', () => tip.classList.remove('show'));
+
+/* ------------------------------------------------------------ menu de contexto ------------------------------------------------------------ */
+
+const ctx = document.getElementById('ctxmenu');
+function showMenu(x, y, items) {
+  clear(ctx, items.filter(Boolean).map((it) => {
+    if (it === '-') return h('div', { class: 'sep' });
+    if (typeof it === 'string') return h('div', { class: 'label' }, it);
+    return h('button', { class: it.danger ? 'danger' : '', onclick: () => { hideMenu(); it.fn(); } },
+      it.icon ? icon(it.icon, 16) : it.color ? h('span', { class: 'swatch', style: { background: it.color } }) : h('span', { style: { width: '16px' } }), it.label);
+  }));
+  ctx.hidden = false;
+  const w = ctx.offsetWidth, hh = ctx.offsetHeight;
+  ctx.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
+  ctx.style.top = `${Math.max(6, Math.min(y, window.innerHeight - hh - 8))}px`;
+}
+function hideMenu() { ctx.hidden = true; }
+document.addEventListener('mousedown', (e) => { if (!ctx.hidden && !e.target.closest('#ctxmenu')) hideMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); }, true);
+window.addEventListener('blur', hideMenu);
+map.on('movestart', hideMenu);
+
+function itemMenu(sel, x, y) {
+  const isEl = sel.type === 'el';
+  const obj = isEl ? store.el(sel.id) : store.cable(sel.id);
+  if (!obj) return;
+  const center = isEl ? [obj.lng, obj.lat] : obj.coords[Math.floor(obj.coords.length / 2)];
+  showMenu(x, y, [
+    obj.name,
+    { label: 'Voar até', icon: 'fly', fn: () => flyToSel(sel) },
+    { label: 'Propriedades', icon: 'settings', fn: () => select_(sel) },
+    isEl && ['ceo', 'cto'].includes(obj.kind) ? { label: 'Diagrama de fusões', icon: 'fusion', fn: () => openSplice(obj.id, () => renderProps()) } : null,
+    { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(center, obj.name) },
+    { label: obj.hidden ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { obj.hidden = !obj.hidden; if (obj.hidden && state.sel?.id === obj.id) state.sel = null; store.changed(); } },
+    isEl ? { label: 'Copiar coordenadas', icon: 'copy', fn: () => copyText(`${obj.lat.toFixed(6)}, ${obj.lng.toFixed(6)}`) } : null,
+    '-',
+    { label: 'Excluir', icon: 'trash', danger: true, fn: () => { state.sel = sel; deleteSelection(); } },
+  ]);
+}
 
 function helpTab() {
   return [
     h('div', { class: 'hint' },
-      h('p', null, h('b', null, '1. POP/OLT'), ' — posicione o ponto de presença (tecla P).'),
-      h('p', null, h('b', null, '2. Lançar cabo'), ' (K) — clique de poste em poste. Encaixa em postes e caixas próximos; sem poste, cria um. Duplo clique ou Enter conclui, botão direito desfaz o último ponto.'),
-      h('p', null, h('b', null, '3. CEO/CTO'), ' (E/C) — clique sobre um poste para instalar a caixa nele; os cabos do poste passam a chegar na caixa.'),
-      h('p', null, h('b', null, '4. Fusões'), ' — selecione a caixa e abra o diagrama para ligar fibras e splitters.'),
-      h('p', null, h('b', null, '5. Drop'), ' (D) — da CTO até a casa do cliente. Ocupação e sinal aparecem no painel.')),
+      h('p', null, h('b', null, 'Navegar como no Google Earth'), ' — arraste para mover, roda do mouse para zoom, ', h('b', null, 'botão direito + arrastar'), ' (ou Ctrl + arrastar) para girar e inclinar. A bússola volta o norte para cima; o botão 3D alterna a inclinação.'),
+      h('p', null, h('b', null, 'Botão direito'), ' em qualquer lugar abre o menu: adicionar POP/CEO/CTO/poste ali, lançar cabo, medir, foto da rua, copiar coordenadas.'),
+      h('p', null, h('b', null, 'Projetos'), ' mostra a rede em pastas, como os "Locais" do Google Earth: marque/desmarque para mostrar ou ocultar, ', h('b', null, 'duplo clique'), ' para voar até o item, botão direito para mais opções.'),
+      h('p', null, h('b', null, 'Bonequinho amarelo'), ' (canto inferior direito): arraste até uma rua para ver a foto.')),
+    h('h4', null, 'Montar a rede'),
+    h('div', { class: 'hint' },
+      h('p', null, '1. ', h('b', null, 'POP/OLT'), ' (P) — posicione o ponto de presença.'),
+      h('p', null, '2. ', h('b', null, 'Lançar cabo'), ' (K) — clique de poste em poste; encaixa em postes e caixas; sem poste, cria um. Duplo clique ou Enter conclui; botão direito desfaz o último ponto.'),
+      h('p', null, '3. ', h('b', null, 'CEO/CTO'), ' (E/C) — clique sobre um poste para instalar a caixa nele.'),
+      h('p', null, '4. ', h('b', null, 'Fusões'), ' — botão direito na caixa → Diagrama de fusões.'),
+      h('p', null, '5. ', h('b', null, 'Drop'), ' (D) — da CTO até a casa do cliente.')),
     h('h4', null, 'Atalhos'),
-    ...[['V', 'Selecionar / mover'], ['K', 'Cabo'], ['D', 'Drop'], ['P E C O R L M', 'POP, CEO, CTO, Poste, Reserva, Cliente, Marcador'], ['N', 'Medir'], ['S', 'Foto da rua'], ['Del', 'Excluir seleção'], ['Ctrl+Z / Ctrl+Y', 'Desfazer / refazer'], ['Esc', 'Sair da ferramenta'], ['Botão direito + arrastar', 'Girar e inclinar o 3D']]
+    ...[['V', 'Selecionar / mover'], ['K', 'Cabo'], ['D', 'Drop'], ['P E C O R L M', 'POP, CEO, CTO, Poste, Reserva, Cliente, Marcador'], ['N', 'Medir'], ['S', 'Foto da rua'], ['Del', 'Excluir seleção'], ['Ctrl+Z / Ctrl+Y', 'Desfazer / refazer'], ['Esc', 'Sair da ferramenta / fechar']]
       .map(([k, d]) => h('div', { class: 'stat' }, h('span', null, d), h('b', null, k))),
-    h('h4', null, 'Desempenho'),
-    h('p', { class: 'muted' }, 'Se o mapa ficar pesado, use o modo "Mapa" ou "Satélite" (sem relevo) e diminua a inclinação. Os objetos 3D da rede aparecem a partir do zoom 15,5.'),
   ];
 }
 
@@ -1187,43 +1299,40 @@ function check(label, value, onchange, color, count) {
     color ? h('span', { class: 'swatch', style: { background: color } }) : null, label, count != null ? h('small', { class: 'muted' }, count) : null);
 }
 
-function layersTab() {
-  const p = store.project;
-  const toggleIn = (arr, key, on) => { const s = new Set(prefs[arr]); on ? s.delete(key) : s.add(key); prefs[arr] = [...s]; savePrefs(); refreshMap(); };
+const toggleIn = (arr, key, on) => { const st = new Set(prefs[arr]); on ? st.delete(key) : st.add(key); prefs[arr] = [...st]; savePrefs(); refreshMap(); renderTabSoon(); };
+
+function stylePanel() {
   const exag = h('input', { type: 'range', min: 1, max: 3, step: 0.1, value: prefs.exaggeration, oninput: (e) => { prefs.exaggeration = Number(e.target.value); savePrefs(); applyTerrain(); } });
   const scale = h('input', { type: 'range', min: 1, max: 8, step: 0.5, value: prefs.scale3d, oninput: (e) => { prefs.scale3d = Number(e.target.value); savePrefs(); refreshMap(); } });
-  const keyInp = h('input', { type: 'password', placeholder: siteConfig.googleMapsKey ? 'definida no servidor (config.json)' : 'AIza…', value: prefs.googleKey, autocomplete: 'off' });
-  const mlyInp = h('input', { type: 'password', placeholder: siteConfig.mapillaryToken ? 'definido no servidor (config.json)' : 'MLY|…', value: prefs.mapillaryToken, autocomplete: 'off' });
-  const zRange = h('input', { type: 'range', min: -30, max: 30, step: 0.5, value: prefs.googleZ, oninput: (e) => { prefs.googleZ = Number(e.target.value); zLabel.textContent = `${prefs.googleZ} m`; savePrefs(); refreshMap(); } });
-  const zLabel = h('b', null, `${prefs.googleZ} m`);
-  const modeBtn = (mode, ic, label) => h('button', { class: `btn${prefs.baseMode === mode ? ' active' : ''}`, onclick: () => applyBaseMode(mode) }, icon(ic, 17), label);
-  const countK = (k) => p.elements.filter((e) => e.kind === k).length;
+  const card = (mode, cls, label) => h('button', { class: `style-card${prefs.baseMode === mode ? ' active' : ''}`, onclick: () => applyBaseMode(mode) }, h('span', { class: `thumb ${cls}` }), h('span', null, label));
   return [
-    h('h4', null, 'Visualização'),
-    h('div', { class: 'row' }, modeBtn('map', 'map', 'Mapa'), modeBtn('sat', 'satellite', 'Satélite'), modeBtn('real', 'cube', 'Realista')),
-    h('div', { style: { marginTop: '8px' } },
-      check('Prédios 3D', prefs.buildings, (v2) => { prefs.buildings = v2; savePrefs(); applyBuildings(); }),
-      check('Relevo 3D (Serra do Mar) — mais pesado', prefs.terrain, (v2) => { prefs.terrain = v2; savePrefs(); applyTerrain(); }),
-      prefs.terrain ? field('Exagero do relevo', exag) : null,
-      check('Nomes de ruas e bairros', prefs.labels, (v2) => { prefs.labels = v2; savePrefs(); applyLabels(); }),
-      check('Limite do município (IBGE)', prefs.boundary, (v2) => { prefs.boundary = v2; savePrefs(); map.setLayoutProperty('boundary-line', 'visibility', v2 ? 'visible' : 'none'); }),
-      field('Tamanho dos objetos 3D da rede', scale)),
+    h('h4', null, 'Estilo do mapa'),
+    h('div', { class: 'styles' }, card('map', 'map', 'Mapa'), card('sat', 'sat', 'Satélite'), card('real', 'real', 'Realista 3D')),
+    h('h4', null, 'Mostrar no mapa'),
+    check('Prédios 3D', prefs.buildings, (v2) => { prefs.buildings = v2; savePrefs(); applyBuildings(); }),
+    check('Relevo 3D (Serra do Mar) — mais pesado', prefs.terrain, (v2) => { prefs.terrain = v2; savePrefs(); applyTerrain(); renderTab(); }),
+    prefs.terrain ? field('Exagero do relevo', exag) : null,
+    check('Nomes de ruas e bairros', prefs.labels, (v2) => { prefs.labels = v2; savePrefs(); applyLabels(); }),
+    check('Limite do município (IBGE)', prefs.boundary, (v2) => { prefs.boundary = v2; savePrefs(); map.setLayoutProperty('boundary-line', 'visibility', v2 ? 'visible' : 'none'); }),
+    check('Ruas com fotos (verde) ao usar a foto da rua', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em Ajustes.', 'warn'); setMlyCoverage(v2); }, '#05cb63'),
     h('h4', null, 'Rede'),
-    ...KIND_ORDER.map((k) => check(h('span', { style: { flex: 1 } }, KINDS[k].label), !prefs.hiddenKinds.includes(k), (on) => toggleIn('hiddenKinds', k, on), KINDS[k].color, countK(k))),
-    ...Object.entries(CABLE_TYPES).map(([k, d]) => check(h('span', { style: { flex: 1 } }, `Cabo ${d.label}`), !prefs.hiddenCables.includes(k), (on) => toggleIn('hiddenCables', k, on), d.color, p.cables.filter((c) => c.props.tipo === k).length)),
-    h('h4', null, 'Fotos de rua (grátis)'),
-    check('Ruas com fotos do Mapillary (verde)', prefs.mlyCoverage, (v2) => { if (v2 && !mapillaryToken()) toast('Cadastre o token gratuito do Mapillary em "Chaves de API".', 'warn'); setMlyCoverage(v2); }, '#05cb63'),
-    h('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '12.5px' } }, 'Tecla S e clique numa rua para ver a foto real.'),
-    h('h4', null, '3D montado com as fotos'),
+    field('Tamanho dos objetos 3D (postes, caixas, cabos)', scale),
+  ];
+}
+
+function layersPanel() {
+  const p = store.project;
+  return [
+    h('h4', null, '3D montado com as fotos de rua'),
     h('div', { class: 'hint' },
-      h('p', null, 'Une as reconstruções 3D (fotogrametria) que o Mapillary calcula a partir das fotos de rua e desenha a nuvem de pontos colorida no mapa, junto com a rede.'),
+      h('p', null, 'Une as reconstruções 3D (fotogrametria) que o Mapillary calcula a partir das fotos de rua e desenha a nuvem de pontos no mapa, junto com a rede.'),
       h('button', { class: 'btn primary block', disabled: photo3d.busy, onclick: () => buildPhoto3D() }, icon('cube', 17), photo3d.busy ? 'Montando…' : 'Montar 3D da área visível'),
       h('p', { id: 'photo3d-status', class: 'muted', style: { marginTop: '8px' } }, photo3d.status || ''),
       photo3d.clouds.length ? h('div', null,
         check('Mostrar o 3D das fotos', prefs.photo3dVisible, (v2) => { prefs.photo3dVisible = v2; savePrefs(); drawPhoto3D(); }),
         field('Tamanho dos pontos', h('input', { type: 'range', min: 1, max: 8, step: 0.5, value: prefs.photo3dSize, oninput: (e) => { prefs.photo3dSize = Number(e.target.value); savePrefs(); drawPhoto3D(); } })),
         h('button', { class: 'btn xs', onclick: clearPhoto3D }, 'Limpar')) : null),
-    h('h4', null, 'Modelos 3D próprios (drone)'),
+    h('h4', null, 'Modelos 3D próprios (drone / WebODM)'),
     ...allModels().map((m) => h('div', { class: 'row' },
       check(h('span', { style: { flex: 1 } }, m.name), !(prefs.hiddenModels || []).includes(m.url), (on) => {
         const hs = new Set(prefs.hiddenModels || []); on ? hs.delete(m.url) : hs.add(m.url); prefs.hiddenModels = [...hs]; savePrefs(); drawModels();
@@ -1232,7 +1341,7 @@ function layersTab() {
     (() => {
       const url = h('input', { type: 'text', placeholder: 'modelos/centro/tileset.json' });
       return h('div', null,
-        field('Endereço do tileset (3D Tiles do WebODM)', url, 'Coloque a pasta exportada em /opt/mapaprov/public/modelos/ no servidor.'),
+        field('Endereço do tileset (3D Tiles)', url, 'Pasta exportada do WebODM em /opt/mapaprov/public/modelos/ no servidor.'),
         h('button', { class: 'btn xs', onclick: () => {
           const u = url.value.trim();
           if (!u) return;
@@ -1242,19 +1351,25 @@ function layersTab() {
     })(),
     h('h4', null, 'Dados da cidade'),
     h('div', { class: 'btn-grid' },
-      h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes (Mapillary)'),
+      h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes (fotos)'),
       h('button', { class: 'btn', onclick: loadOsmPoles }, 'Postes (OSM)'),
       h('button', { class: 'btn', style: { gridColumn: '1 / -1' }, onclick: loadBairros }, 'Bairros de Cubatão')),
     h('div', { id: 'bairros' }),
-    h('h4', null, `Referências e plantas (${p.refs.length + p.overlays.length})`),
-    ...p.refs.map((r) => h('div', { class: 'row' },
-      check(h('span', { style: { flex: 1 } }, r.name), r.visible, (on) => { store.checkpoint(); r.visible = on; store.changed(); }, r.color),
-      h('button', { class: 'btn xs', onclick: () => fit(r.geojson.features.flatMap(coordsOf)) }, 'ver'),
-      h('button', { class: 'btn xs', title: 'Remover', onclick: () => { store.checkpoint(); p.refs = p.refs.filter((x) => x !== r); store.changed(); } }, '✕'))),
+    h('h4', null, 'Referências e plantas'),
     ...p.overlays.map(overlayRow),
     h('div', { class: 'btn-grid' },
       h('button', { class: 'btn', onclick: importReference }, '+ KML/GeoJSON'),
       h('button', { class: 'btn', onclick: addOverlay }, '+ Imagem de planta')),
+    p.refs.length ? h('p', { class: 'muted' }, 'As referências aparecem também em Projetos, onde podem ser ocultadas.') : null,
+  ];
+}
+
+function settingsPanel() {
+  const keyInp = h('input', { type: 'password', placeholder: siteConfig.googleMapsKey ? 'definida no servidor (config.json)' : 'AIza…', value: prefs.googleKey, autocomplete: 'off' });
+  const mlyInp = h('input', { type: 'password', placeholder: siteConfig.mapillaryToken ? 'definido no servidor (config.json)' : 'MLY|…', value: prefs.mapillaryToken, autocomplete: 'off' });
+  const zRange = h('input', { type: 'range', min: -30, max: 30, step: 0.5, value: prefs.googleZ, oninput: (e) => { prefs.googleZ = Number(e.target.value); zLabel.textContent = `${prefs.googleZ} m`; savePrefs(); refreshMap(); } });
+  const zLabel = h('b', null, `${prefs.googleZ} m`);
+  return [
     h('h4', null, 'Chaves de API'),
     field('Mapillary (grátis)', mlyInp, siteConfig.mapillaryToken ? 'Já configurado no servidor para toda a equipe.' : 'Token "Client Token" de mapillary.com/dashboard/developers.'),
     h('details', null, h('summary', { class: 'muted' }, 'Google (opcional, exige cartão)'),
@@ -1413,40 +1528,148 @@ async function loadBairros() {
   }
 }
 
-/* ------------------------------------------------------------- projeto --------------------------------------------------------------- */
+/* ------------------------------------------------- projetos (árvore como os "Locais" do Google Earth) ------------------------------------------------- */
 
-function projectTab() {
+const treeOpen = new Set(prefs.treeOpen || ['net', 'k:pop', 'k:ceo', 'k:cto', 'cables', 'refs']);
+let treeFilter = '';
+const treeLimit = {};
+function toggleOpen(id) {
+  treeOpen.has(id) ? treeOpen.delete(id) : treeOpen.add(id);
+  prefs.treeOpen = [...treeOpen]; savePrefs();
+  renderTab();
+}
+
+function treeRow({ id, depth, label, color, iconName, count, checked, indeterminate, onCheck, folder, children, sel, onClick, onDbl, onCtx }) {
+  const open = folder && (treeOpen.has(id) || !!treeFilter.trim());
+  const cb = h('input', { type: 'checkbox', checked: !!checked, onchange: (e) => onCheck?.(e.target.checked), 'aria-label': `Mostrar ${label}` });
+  if (indeterminate) cb.indeterminate = true;
+  const row = h('div', { class: `tree-row${folder ? ' folder' : ''}${sel ? ' sel' : ''}`, style: `--d:${depth}`,
+    oncontextmenu: onCtx ? (e) => { e.preventDefault(); onCtx(e); } : null },
+  h('button', { class: `caret${folder ? (open ? ' open' : '') : ' none'}`, onclick: () => folder && toggleOpen(id), 'aria-label': open ? 'Recolher' : 'Expandir', tabindex: folder ? 0 : -1 }, icon('chevronRight', 14)),
+  cb,
+  color ? h('span', { class: 'swatch', style: { background: color } }) : iconName ? icon(iconName, 16) : null,
+  h('span', { class: 'name', title: label, onclick: onClick || (folder ? () => toggleOpen(id) : null), ondblclick: onDbl }, label),
+  count != null ? h('small', null, count) : null);
+  return open && children ? [row, ...children()] : [row];
+}
+
+function easeIfOff(sel) {
+  const c = sel.type === 'el' ? (() => { const e = store.el(sel.id); return e && [e.lng, e.lat]; })() : store.cable(sel.id)?.coords[0];
+  if (!c) return;
+  const pt = map.project(c), cv = map.getCanvas();
+  if (pt.x < 0 || pt.y < 0 || pt.x > cv.clientWidth || pt.y > cv.clientHeight) map.easeTo({ center: c, duration: 700 });
+}
+
+function itemRows(list, depth, groupId, describe) {
+  const lim = treeLimit[groupId] || 200;
+  const rows = list.slice(0, lim).flatMap((o) => {
+    const d = describe(o);
+    return treeRow({ id: o.id, depth, label: d.label, checked: !o.hidden,
+      onCheck: (on) => { o.hidden = !on; store.changed(); },
+      sel: state.sel?.id === o.id,
+      onClick: () => { select_(d.sel); easeIfOff(d.sel); },
+      onDbl: () => flyToSel(d.sel),
+      onCtx: (e) => { select_(d.sel); itemMenu(d.sel, e.clientX, e.clientY); } });
+  });
+  if (list.length > lim) {
+    rows.push(h('div', { class: 'tree-more', style: `--d:${depth}` },
+      h('button', { class: 'btn xs', onclick: () => { treeLimit[groupId] = lim + 500; renderTab(); } }, `mostrar mais (${list.length - lim} restantes)`)));
+  }
+  return rows;
+}
+
+function placesPanel() {
   const p = store.project;
+  const q = treeFilter.trim().toLowerCase();
+  const match = (s) => !q || String(s).toLowerCase().includes(q);
+  const filterInp = h('input', { type: 'search', placeholder: 'Filtrar itens do projeto…', value: treeFilter, style: 'width:100%;margin-bottom:8px',
+    oninput: (e) => { treeFilter = e.target.value; const pos = e.target.selectionStart; renderTab(); const n = panelBody.querySelector('input[type=search]'); n?.focus(); n?.setSelectionRange(pos, pos); } });
+
+  const allOn = !prefs.hiddenKinds.length && !prefs.hiddenCables.length;
+  const kindRows = (depth) => KIND_ORDER.flatMap((k) => {
+    const all = p.elements.filter((e) => e.kind === k);
+    const els = all.filter((e) => match(`${e.name} ${e.props.numero || ''}`));
+    if (!all.length || (q && !els.length)) return [];
+    return treeRow({ id: `k:${k}`, depth, folder: true, label: KINDS[k].label, color: KINDS[k].color, count: els.length,
+      checked: !prefs.hiddenKinds.includes(k), onCheck: (on) => toggleIn('hiddenKinds', k, on),
+      children: () => itemRows(els, depth + 1, `k:${k}`, (e) => ({ label: e.kind === 'cto' ? `${e.name}  ·  ${ctoUsage(p, e).usadas}/${e.props.portas}` : e.name, sel: { type: 'el', id: e.id } })) });
+  });
+  const cableRows = (depth) => Object.entries(CABLE_TYPES).flatMap(([t, d]) => {
+    const all = p.cables.filter((c) => c.props.tipo === t);
+    const cs = all.filter((c) => match(c.name));
+    if (!all.length || (q && !cs.length)) return [];
+    return treeRow({ id: `c:${t}`, depth, folder: true, label: d.label, color: d.color, count: cs.length,
+      checked: !prefs.hiddenCables.includes(t), onCheck: (on) => toggleIn('hiddenCables', t, on),
+      children: () => itemRows(cs, depth + 1, `c:${t}`, (c) => ({ label: `${c.name}  ·  ${c.props.fibras} FO  ·  ${fmtM(lineLength(c.coords))}`, sel: { type: 'cable', id: c.id } })) });
+  });
+  const cablesVisible = Object.keys(CABLE_TYPES).filter((t) => !prefs.hiddenCables.includes(t)).length;
+
+  const tree = [
+    ...treeRow({ id: 'net', depth: 0, folder: true, label: p.name || 'Rede', iconName: 'folder', checked: allOn,
+      indeterminate: !allOn && (prefs.hiddenKinds.length < KIND_ORDER.length || prefs.hiddenCables.length < Object.keys(CABLE_TYPES).length),
+      onCheck: (on) => { prefs.hiddenKinds = on ? [] : [...KIND_ORDER]; prefs.hiddenCables = on ? [] : Object.keys(CABLE_TYPES); savePrefs(); refreshMap(); renderTab(); },
+      children: () => [
+        ...kindRows(1),
+        ...(p.cables.length ? treeRow({ id: 'cables', depth: 1, folder: true, label: 'Cabos', iconName: 'cable', count: p.cables.length,
+          checked: cablesVisible === Object.keys(CABLE_TYPES).length, indeterminate: cablesVisible > 0 && cablesVisible < Object.keys(CABLE_TYPES).length,
+          onCheck: (on) => { prefs.hiddenCables = on ? [] : Object.keys(CABLE_TYPES); savePrefs(); refreshMap(); renderTab(); },
+          children: () => cableRows(2) }) : []),
+      ] }),
+  ];
+  if (p.refs.length || p.overlays.length) {
+    tree.push(...treeRow({ id: 'refs', depth: 0, folder: true, label: 'Referências e plantas', iconName: 'layers', count: p.refs.length + p.overlays.length,
+      checked: p.refs.every((r) => r.visible) && p.overlays.every((o) => o.visible !== false),
+      onCheck: (on) => { for (const r of p.refs) r.visible = on; for (const o of p.overlays) { o.visible = on; map.setLayoutProperty(`ov-${o.id}`, 'visibility', on ? 'visible' : 'none'); } store.changed(); },
+      children: () => [
+        ...p.refs.flatMap((r) => treeRow({ id: r.id, depth: 1, label: r.name, color: r.color, count: r.geojson.features.length, checked: r.visible,
+          onCheck: (on) => { r.visible = on; store.changed(); }, onDbl: () => fit(r.geojson.features.flatMap(coordsOf)),
+          onCtx: (e) => showMenu(e.clientX, e.clientY, [r.name, { label: 'Voar até', icon: 'fly', fn: () => fit(r.geojson.features.flatMap(coordsOf)) }, '-',
+            { label: 'Remover referência', icon: 'trash', danger: true, fn: () => { store.checkpoint(); p.refs = p.refs.filter((x) => x !== r); store.changed(); } }]) })),
+        ...p.overlays.flatMap((o) => treeRow({ id: o.id, depth: 1, label: o.name, iconName: 'map', checked: o.visible !== false,
+          onCheck: (on) => { o.visible = on; map.setLayoutProperty(`ov-${o.id}`, 'visibility', on ? 'visible' : 'none'); store.changed(); },
+          onDbl: () => fit(o.coords), onClick: () => openTab('layers') })),
+      ] }));
+  }
+  if (allModels().length) {
+    tree.push(...treeRow({ id: 'models', depth: 0, folder: true, label: 'Modelos 3D (drone)', iconName: 'cube', count: allModels().length, checked: !(prefs.hiddenModels || []).length,
+      onCheck: (on) => { prefs.hiddenModels = on ? [] : allModels().map((m) => m.url); savePrefs(); drawModels(); renderTab(); },
+      children: () => allModels().flatMap((m) => treeRow({ id: m.url, depth: 1, label: m.name, color: '#9b00ff', checked: !(prefs.hiddenModels || []).includes(m.url),
+        onCheck: (on) => { const hs = new Set(prefs.hiddenModels || []); on ? hs.delete(m.url) : hs.add(m.url); prefs.hiddenModels = [...hs]; savePrefs(); drawModels(); } })) }));
+  }
+  if (photo3d.clouds.length) {
+    tree.push(...treeRow({ id: 'photo3d', depth: 0, label: `3D das fotos · ${photo3d.points.toLocaleString('pt-BR')} pontos`, iconName: 'cube', checked: prefs.photo3dVisible,
+      onCheck: (on) => { prefs.photo3dVisible = on; savePrefs(); drawPhoto3D(); }, onClick: () => openTab('layers') }));
+  }
+
   return [
-    field('Nome do projeto', bindInput(p, 'name')),
-    h('h4', null, 'IXC Fiber Docs'),
-    h('div', { class: 'hint' },
-      h('p', null, h('b', null, 'Trazer do IXC: '), 'no IXC abra ', h('b', null, 'Fiber Docs'), ', escolha o projeto e use a opção de exportar em KML/KMZ. Depois clique em “Importar KML/KMZ” abaixo.'),
-      h('p', null, 'Os elementos são reconhecidos pelo nome e pela pasta (CTO, CEO, POP/OLT, poste, reserva, cliente, drop, backbone, “12FO”…). Vértices de cabo a até 3 m de um elemento são ligados a ele.'),
-      h('p', null, h('b', null, 'Levar para o IXC: '), 'exporte em KMZ e importe no Fiber Docs (ou abra no Google Earth).')),
-    h('div', { class: 'btn-grid', style: { marginTop: '8px' } },
-      h('button', { class: 'btn primary', onclick: () => importKml(false) }, 'Importar KML/KMZ'),
-      h('button', { class: 'btn', onclick: () => importKml(true) }, 'Importar e substituir'),
+    h('div', { class: 'panel-actions' },
+      h('button', { class: 'btn primary', onclick: () => importKml(false) }, '+ Abrir KML/KMZ'),
       h('button', { class: 'btn', onclick: () => exportKml('kmz') }, 'Exportar KMZ'),
-      h('button', { class: 'btn', onclick: () => exportKml('kml') }, 'Exportar KML'),
-      h('button', { class: 'btn', onclick: () => download(`${slug(p.name)}.geojson`, JSON.stringify(toGeoJSON(p)), 'application/geo+json') }, 'Exportar GeoJSON'),
-      h('button', { class: 'btn', onclick: importReference }, 'KML como referência')),
-    h('h4', null, 'Arquivo do projeto'),
-    h('div', { class: 'btn-grid' },
-      h('button', { class: 'btn', onclick: () => download(`${slug(p.name)}.fiber3d.json`, JSON.stringify(p, null, 1), 'application/json') }, 'Salvar (.json)'),
-      h('button', { class: 'btn', onclick: openProjectFile }, 'Abrir (.json)'),
-      h('button', { class: 'btn danger', onclick: newProject }, 'Novo projeto')),
-    h('p', { class: 'muted' }, 'O projeto é salvo automaticamente neste navegador. Para compartilhar ou guardar cópia, use “Salvar (.json)” ou exporte em KMZ.'),
-    h('h4', null, 'Resumo'),
-    h('div', { class: 'cards' },
-      ...KIND_ORDER.filter((k) => k !== 'marcador').map((k) => h('div', { class: 'card' },
-        h('div', { class: 'n' }, p.elements.filter((e) => e.kind === k).length),
-        h('div', { class: 'l' }, h('span', { class: 'swatch', style: { background: KINDS[k].color } }), KINDS[k].short))),
-      ...Object.entries(CABLE_TYPES).map(([k, d]) => {
-        const cs = p.cables.filter((c) => c.props.tipo === k);
-        return h('div', { class: 'card' }, h('div', { class: 'n' }, fmtM(cs.reduce((t, c) => t + cableLength(p, c).total, 0))),
-          h('div', { class: 'l' }, h('span', { class: 'swatch', style: { background: d.color } }), `${d.label.split(' ')[0]} · ${cs.length}`));
-      })),
+      h('button', { class: 'btn', title: 'Mais opções', onclick: (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        showMenu(r.left, r.bottom + 4, [
+          'Projeto',
+          { label: 'Importar e substituir o projeto', icon: 'folder', fn: () => importKml(true) },
+          { label: 'Importar KML como referência', icon: 'layers', fn: importReference },
+          { label: 'Exportar KML', icon: 'copy', fn: () => exportKml('kml') },
+          { label: 'Exportar GeoJSON', icon: 'copy', fn: () => download(`${slug(p.name)}.geojson`, JSON.stringify(toGeoJSON(p)), 'application/geo+json') },
+          '-',
+          { label: 'Salvar arquivo do projeto (.json)', icon: 'copy', fn: () => download(`${slug(p.name)}.fiber3d.json`, JSON.stringify(p, null, 1), 'application/json') },
+          { label: 'Abrir arquivo do projeto (.json)', icon: 'folder', fn: openProjectFile },
+          '-',
+          { label: 'Novo projeto', icon: 'trash', danger: true, fn: newProject },
+        ]);
+      } }, '…')),
+    filterInp,
+    h('div', { class: 'tree' }, tree),
+    !p.elements.length && !p.cables.length ? h('div', { class: 'empty' }, 'Projeto vazio. Abra o KMZ exportado do IXC Fiber Docs ou use a barra de ferramentas no topo para desenhar.') : null,
+    h('h4', null, 'Nome do projeto'),
+    bindInput(p, 'name'),
+    h('details', { style: { marginTop: '14px' } }, h('summary', { class: 'muted' }, 'Integração com o IXC Fiber Docs'),
+      h('div', { class: 'hint', style: { marginTop: '8px' } },
+        h('p', null, h('b', null, 'Trazer do IXC: '), 'no IXC abra ', h('b', null, 'Fiber Docs'), ', escolha o projeto e exporte em KML/KMZ. Depois use “+ Abrir KML/KMZ”.'),
+        h('p', null, 'Os itens são reconhecidos pelo nome e pela pasta (CTO, CEO, POP/OLT, poste, reserva, cliente, drop, backbone, “12FO”…). Vértices de cabo a até 3 m de um elemento são ligados a ele.'),
+        h('p', null, h('b', null, 'Levar para o IXC: '), '“Exportar KMZ” e importe no Fiber Docs (ou abra no Google Earth).'))),
   ];
 }
 
@@ -1537,31 +1760,6 @@ function newProject() {
   renderProps();
 }
 
-/* --------------------------------------------------------------- lista --------------------------------------------------------------- */
-
-let listFilter = '';
-function listTab() {
-  const p = store.project;
-  const q = listFilter.trim().toLowerCase();
-  const match = (s) => !q || s.toLowerCase().includes(q);
-  const inp = h('input', { type: 'search', placeholder: 'Filtrar por nome…', value: listFilter, oninput: (e) => { listFilter = e.target.value; const pos = e.target.selectionStart; renderTab(); const n = tabBody.querySelector('input'); n.focus(); n.setSelectionRange(pos, pos); } });
-  const groups = [];
-  for (const k of KIND_ORDER) {
-    if (k === 'poste' && !q) continue; // postes podem ser milhares: só aparecem filtrando
-    const els = p.elements.filter((e) => e.kind === k && match(e.name + ' ' + (e.props.numero || '')));
-    if (!els.length) continue;
-    groups.push(h('h4', null, `${KINDS[k].label} (${els.length})`), ...els.slice(0, 300).map((e) =>
-      h('button', { class: 'list-item', onclick: () => { select_({ type: 'el', id: e.id }); map.flyTo({ center: [e.lng, e.lat], zoom: Math.max(map.getZoom(), 18.5) }); } },
-        h('span', { class: 'swatch', style: { background: KINDS[k].color } }), e.name, h('small', null, k === 'cto' ? `${ctoUsage(p, e).usadas}/${e.props.portas}` : ''))));
-  }
-  const cs = p.cables.filter((c) => match(c.name));
-  if (cs.length) groups.push(h('h4', null, `Cabos (${cs.length})`), ...cs.slice(0, 300).map((c) =>
-    h('button', { class: 'list-item', onclick: () => { select_({ type: 'cable', id: c.id }); fit(c.coords); } },
-      h('span', { class: 'swatch', style: { background: CABLE_TYPES[c.props.tipo]?.color } }), c.name, h('small', null, `${c.props.fibras}FO · ${fmtM(lineLength(c.coords))}`))));
-  if (!q) groups.push(h('p', { class: 'muted' }, `${p.elements.filter((e) => e.kind === 'poste').length} postes — digite no filtro para listá-los.`));
-  return [inp, ...groups];
-}
-
 /* ------------------------------------------------------------ materiais -------------------------------------------------------------- */
 
 function bomTab() {
@@ -1618,35 +1816,80 @@ async function runSearch(q) {
   } catch { /* sem busca de endereços: fica só a busca local */ }
 }
 
-/* ------------------------------------------------------------- topo ----------------------------------------------------------------- */
+/* --------------------------------------------- controles de navegação (canto inferior direito, como o Google Earth) --------------------------------------------- */
 
-const undoBtn = document.getElementById('btn-undo');
-const redoBtn = document.getElementById('btn-redo');
-undoBtn.appendChild(icon('undo', 19));
-redoBtn.appendChild(icon('redo', 19));
-undoBtn.onclick = () => store.undo();
-redoBtn.onclick = () => store.redo();
-function syncUndo() { undoBtn.disabled = !store.history.length; redoBtn.disabled = !store.future.length; }
-syncUndo();
-document.getElementById('btn-sv').appendChild(icon('streetview', 20));
 document.getElementById('props-close').appendChild(icon('close', 18));
 document.getElementById('sv-close').appendChild(icon('close', 16));
 document.getElementById('search-ico').appendChild(icon('search', 18));
-for (const b of document.querySelectorAll('.seg button')) b.onclick = () => applyBaseMode(b.dataset.mode);
-const viewBtn = document.getElementById('btn-view');
-viewBtn.onclick = () => {
+
+const compassBtn = document.getElementById('ctl-compass');
+const needle = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+needle.setAttribute('viewBox', '0 0 24 24');
+needle.setAttribute('width', '26');
+needle.setAttribute('height', '26');
+needle.innerHTML = '<path d="M12 2.5l3.4 9.5H8.6z" fill="#ff5a4e"/><path d="M12 21.5l-3.4-9.5h6.8z" fill="#d9d5ff"/><circle cx="12" cy="12" r="1.7" fill="#140058"/>';
+compassBtn.appendChild(needle);
+const syncCompass = () => { needle.style.transform = `rotate(${-map.getBearing()}deg)`; };
+map.on('rotate', syncCompass);
+syncCompass();
+compassBtn.onclick = () => map.easeTo({ bearing: 0, ...(Math.abs(map.getBearing()) < 1 ? { pitch: 0 } : {}), duration: 700 });
+
+const btn3d = document.getElementById('ctl-3d');
+const sync3d = () => { btn3d.textContent = map.getPitch() > 5 ? '2D' : '3D'; };
+map.on('pitchend', sync3d);
+sync3d();
+btn3d.onclick = () => {
   const is3d = map.getPitch() > 5;
-  map.easeTo({ pitch: is3d ? 0 : 62, bearing: is3d ? 0 : -25, duration: 800 });
+  map.easeTo({ pitch: is3d ? 0 : 60, bearing: is3d ? map.getBearing() : (map.getBearing() || -20), duration: 900 });
 };
-document.getElementById('btn-sv').onclick = () => setTool(state.tool === 'streetview' ? 'select' : 'streetview');
-map.on('pitchend', () => { viewBtn.textContent = map.getPitch() > 5 ? '2D' : '3D'; });
-viewBtn.textContent = map.getPitch() > 5 ? '2D' : '3D';
+
+document.getElementById('ctl-zin').appendChild(icon('plus', 20));
+document.getElementById('ctl-zout').appendChild(icon('minus', 20));
+document.getElementById('ctl-zin').onclick = () => map.zoomIn({ duration: 300 });
+document.getElementById('ctl-zout').onclick = () => map.zoomOut({ duration: 300 });
+document.getElementById('ctl-full').appendChild(icon('fullscreen', 19));
+document.getElementById('ctl-full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
+
+// bonequinho: clique liga a ferramenta; arraste até uma rua para abrir a foto (como no Google)
+const peg = document.getElementById('ctl-pegman');
+peg.appendChild(icon('streetview', 24));
+peg.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  const start = { x: e.clientX, y: e.clientY };
+  let ghost = null;
+  const move = (ev) => {
+    if (!ghost && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6) {
+      ghost = h('div', { class: 'pegman-ghost' }, icon('streetview', 44));
+      document.body.append(ghost);
+      document.body.classList.add('pegman-drag');
+      state.pegDrag = true;
+      syncCoverage();
+    }
+    if (ghost) { ghost.style.left = `${ev.clientX}px`; ghost.style.top = `${ev.clientY}px`; }
+  };
+  const up = (ev) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    if (!ghost) { setTool(state.tool === 'streetview' ? 'select' : 'streetview'); return; }
+    ghost.remove();
+    document.body.classList.remove('pegman-drag');
+    state.pegDrag = false;
+    syncCoverage();
+    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (el && el.closest('#map')) {
+      const r = map.getCanvas().getBoundingClientRect();
+      const ll = map.unproject([ev.clientX - r.left, ev.clientY - r.top]);
+      openStreetView([ll.lng, ll.lat]);
+    }
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+});
 
 if (firstRun) { state.tab = 'help'; prefs.drawerOpen = true; }
-drawer.classList.toggle('open', !!prefs.drawerOpen);
+panel.hidden = !prefs.drawerOpen;
 syncTabs();
-syncModeButtons();
-renderDock();
+renderToolbar();
 renderTab();
 renderBanner();
 updateStatus();
