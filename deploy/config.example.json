@@ -1,5 +1,7 @@
 {
   "mapillaryToken": "",
   "googleMapsKey": "",
+  "ixcHost": "ixc.updown.com.br",
+  "icons": [],
   "models": []
 }

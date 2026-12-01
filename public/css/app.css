@@ -318,3 +318,13 @@ body.sv-split #panel:not([hidden]) ~ #toolbar { }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 #sv-mly:empty::after { content: "Carregando a foto…"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
+
+/* ---------------- seletor de ícones ---------------- */
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.icon-tile { position: relative; }
+.icon-tile > button:first-child { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px 8px; background: var(--panel-2); border: 2px solid var(--line); border-radius: 12px; cursor: pointer; font-size: 11.5px; line-height: 1.2; text-align: center; min-height: 96px; }
+.icon-tile > button:first-child:hover { border-color: var(--muted); }
+.icon-tile.active > button:first-child { border-color: var(--brand-cyan); box-shadow: 0 0 0 3px rgba(0, 206, 255, .2); }
+.icon-tile span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.icon-del { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(255, 107, 94, .9); color: #fff; cursor: pointer; font-size: 11px; line-height: 1; }
+.modal .icon-grid + h4, .modal h4 { margin: 16px 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--accent); }

@@ -170,6 +170,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
       if (ponKey || ponFolder) props.pon = String(ponKey ? ext[ponKey] : ponFolder);
       const color = style.iconColor || colorFromData(ext, desc) || colorFromIconName(style.icon) || style.labelColor;
       if (color) props.cor = color;
+      if (style.icon) props.kmlIcon = style.icon; // ícone original do KMZ (pode ser usado no mapa)
       const el = { id: uid('e'), kind, name: name || nextName(kind), lng: p[0], lat: p[1], props };
       if (!color && style.icon) el._icon = style.icon;
       if (!color && samples.length < 4 && !sampledKinds.has(kind)) { sampledKinds.add(kind); samples.push(sampleXml(doc, pm, styleId)); }
@@ -393,7 +394,7 @@ const hexToKml = (hex, a = 'ff') => {
 function flatProps(props) {
   const out = [];
   for (const [k, v] of Object.entries(props || {})) {
-    if (k === 'kml' || k === 'fusoes') continue;
+    if (k === 'kml' || k === 'fusoes' || k === 'kmlIcon' || k === 'icone') continue;
     if (k === 'splitters') { out.push([k, (v || []).map((s) => s.tipo).join(', ')]); continue; }
     if (v !== '' && v != null && typeof v !== 'object') out.push([k, v]);
   }
@@ -407,7 +408,7 @@ function placemark(name, styleId, props, geomXml, inlineStyle = '') {
   return `<Placemark><name>${esc(name)}</name><description>${descr}</description><styleUrl>#${styleId}</styleUrl>${inlineStyle}<ExtendedData>${ext}</ExtendedData>${geomXml}</Placemark>`;
 }
 
-export function toKml(project, { cableLength } = {}) {
+export function toKml(project, { cableLength, iconHref } = {}) {
   const icons = { pop: 'square', ceo: 'polygon', cto: 'placemark_square', poste: 'shaded_dot', reserva: 'donut', cliente: 'homegardenbusiness', marcador: 'placemark_circle' };
   const styles = [];
   for (const k of KIND_ORDER) {
@@ -421,8 +422,13 @@ export function toKml(project, { cableLength } = {}) {
   for (const k of KIND_ORDER) {
     const els = project.elements.filter((e) => e.kind === k);
     if (!els.length) continue;
-    folders.push(`<Folder><name>${esc(KINDS[k].label)}</name>${els.map((e) => placemark(e.name, `k_${k}`, { tipo: KINDS[k].short, ...e.props }, `<Point><coordinates>${e.lng},${e.lat},0</coordinates></Point>`,
-      e.props.cor ? `<Style><IconStyle><color>${hexToKml(e.props.cor)}</color><Icon><href>http://maps.google.com/mapfiles/kml/shapes/${icons[k]}.png</href></Icon></IconStyle></Style>` : '')).join('')}</Folder>`);
+    folders.push(`<Folder><name>${esc(KINDS[k].label)}</name>${els.map((e) => {
+      // ícone do mapa embutido no KMZ (mesmo desenho e cor da PON); senão, ícone padrão tingido
+      const ic = iconHref?.(e);
+      const st = ic ? `<Style><IconStyle><scale>1.1</scale><Icon><href>${esc(ic.href)}</href></Icon><hotSpot x="0.5" y="${ic.bottom ? 0 : 0.5}" xunits="fraction" yunits="fraction"/></IconStyle></Style>`
+        : e.props.cor ? `<Style><IconStyle><color>${hexToKml(e.props.cor)}</color><Icon><href>http://maps.google.com/mapfiles/kml/shapes/${icons[k]}.png</href></Icon></IconStyle></Style>` : '';
+      return placemark(e.name, `k_${k}`, { tipo: KINDS[k].short, ...e.props }, `<Point><coordinates>${e.lng},${e.lat},0</coordinates></Point>`, st);
+    }).join('')}</Folder>`);
   }
   for (const [t, def] of Object.entries(CABLE_TYPES)) {
     const cs = project.cables.filter((c) => c.props.tipo === t && c.coords.length >= 2);
@@ -440,6 +446,7 @@ export function toKml(project, { cableLength } = {}) {
 export async function toKmz(project, opts) {
   const zip = new JSZip();
   zip.file('doc.kml', toKml(project, opts));
+  for (const [path, blob] of opts?.files || []) zip.file(path, blob);
   return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.google-earth.kmz', compression: 'DEFLATE' });
 }
 
