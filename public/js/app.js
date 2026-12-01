@@ -3,7 +3,7 @@ import { CITY, SOURCES, KINDS, KIND_ORDER, CABLE_TYPES, FIBER_COUNTS, SPLITTERS,
 import { dist, fmtM, lineLength, bboxOf } from './geo.js';
 import { store, uid, emptyProject } from './store.js';
 import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage, elColor, cablePaths3D } from './render.js';
-import { readKmlFile, readKmlArchive, resolveIconColors, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
+import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
@@ -1100,11 +1100,11 @@ function renderElementProps(e) {
   ];
   if (e.kind !== 'poste') {
     const colorInp = h('input', { type: 'color', value: elColor(e) });
-    colorInp.addEventListener('change', () => { store.checkpoint(); P.cor = colorInp.value; store.changed('props'); });
+    colorInp.addEventListener('change', () => { store.checkpoint(); P.cor = colorInp.value; delete P.corOrigem; store.changed('props'); });
     const samePon = P.pon ? store.project.elements.filter((x) => x !== e && x.props.pon === P.pon) : [];
     parts.push(h('div', { class: 'grid2' },
       ['cto', 'ceo', 'pop', 'cliente'].includes(e.kind) ? field('PON', bindInput(P, 'pon'), 'ex.: OLT1 0/1/3') : h('span'),
-      field('Cor no mapa', h('div', { class: 'row' }, colorInp,
+      field(P.corOrigem === 'cabo' ? 'Cor no mapa (do cabo da PON)' : 'Cor no mapa', h('div', { class: 'row' }, colorInp,
         P.cor ? h('button', { class: 'btn xs', title: 'Voltar à cor padrão do tipo', onclick: () => { store.checkpoint(); delete P.cor; store.changed('props'); } }, 'padrão') : null))),
     samePon.length ? h('button', { class: 'btn xs', style: { marginBottom: '12px' }, onclick: () => {
       store.checkpoint(); for (const x of samePon) x.props.cor = elColor(e); store.changed();
@@ -1714,6 +1714,7 @@ function placesPanel() {
         showMenu(r.left, r.bottom + 4, [
           'Projeto',
           { label: 'Importar e substituir o projeto', icon: 'folder', fn: () => importKml(true) },
+          { label: 'Colorir caixas pela cor do cabo (PON)', icon: 'cable', fn: colorBoxesFromCables },
           { label: 'Atualizar só cores e PON a partir de um KMZ', icon: 'eye', fn: updateColorsFromKml },
           { label: 'Importar KML como referência', icon: 'layers', fn: importReference },
           { label: 'Exportar KML', icon: 'copy', fn: () => exportKml('kml') },
@@ -1784,6 +1785,19 @@ function colorReport(r, unresolved) {
     pre,
     h('div', { class: 'row', style: { marginTop: '10px' } },
       h('button', { class: 'btn primary', onclick: () => copyText(sample) }, icon('copy', 16), 'Copiar trecho do KML'))));
+}
+
+// projeto já importado: caixas sem cor própria herdam a cor do cabo (PON) que chega nelas
+function colorBoxesFromCables() {
+  const p = store.project;
+  const comCor = p.cables.filter((c) => /^#[0-9a-f]{6}$/i.test(c.props.cor || '')).length;
+  if (!comCor) { toast('Nenhum cabo do projeto tem cor própria do KMZ. Reimporte o KMZ do IXC ou defina a cor dos cabos.', 'warn', 8000); return; }
+  store.checkpoint();
+  // recalcula também as que já tinham herdado de um cabo
+  for (const e of p.elements) if (e.props.corOrigem === 'cabo') { delete e.props.cor; delete e.props.corOrigem; }
+  const n = inferColorsFromCables(p.elements, p.cables);
+  store.changed();
+  toast(n ? `${n} caixas/pontos coloridos com a cor do cabo da PON.` : 'Nenhum ponto sem cor perto de um cabo colorido.', n ? 'info' : 'warn', 6000);
 }
 
 // atualiza só cor e PON dos elementos que já existem (mesmo nome perto, ou mesma posição)

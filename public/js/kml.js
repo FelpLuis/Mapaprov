@@ -93,6 +93,19 @@ function extended(pm) {
   return out;
 }
 
+// ícones do IXC Fiber Docs (ex.: images/caixa-emenda.png) dizem o tipo com mais segurança que o nome do ponto
+export function classifyIcon(href) {
+  const f = norm(decodeURIComponent(href || '').split('?')[0].split('/').pop());
+  if (!f) return '';
+  if (/ATENDIMENTO|\bCTO|TERMINA|\bNAP/.test(f)) return 'cto';
+  if (/EMENDA|\bCEO|SPLICE|SPLITTER/.test(f)) return 'ceo';
+  if (/POSTE|POLE/.test(f)) return 'poste';
+  if (/RESERVA|SOBRA/.test(f)) return 'reserva';
+  if (/CLIENTE|ASSINANTE|\bONU|\bONT|CASA|RESIDENCIA/.test(f)) return 'cliente';
+  if (/\bPOP|\bOLT|ARMARIO|RACK|DATA.?CENTER|\bDIO/.test(f)) return 'pop';
+  return '';
+}
+
 export function classifyPoint(text) {
   const t = norm(text);
   if (/\bCTO\b|ATENDIMENTO|\bNAP\b|TERMINACAO|\bCAT\b/.test(t)) return 'cto';
@@ -126,6 +139,8 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
   if (doc.getElementsByTagName('parsererror').length) throw new Error('Arquivo KML inválido.');
   const styles = collectStyles(doc);
   const elements = [], cables = [], refFeatures = [], samples = [];
+  const sampledKinds = new Set();
+  let cableSampled = false;
   const counters = {};
   const nextName = (k) => { counters[k] = (counters[k] || 0) + 1; return `${KINDS[k]?.short || 'Cabo'}-${String(counters[k]).padStart(2, '0')}`; };
 
@@ -147,7 +162,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
     }).filter((c) => c.length >= 3);
 
     for (const p of points) {
-      const kind = classifyPoint(hint);
+      const kind = classifyIcon(style.icon) || classifyPoint(hint);
       const props = mergeExt({ ...defaultProps(kind), obs: desc ? stripHtml(desc).slice(0, 2000) : '', kml: { pasta: folder, ...ext } }, ext);
       // PON da caixa: campo do ExtendedData ou pasta com "PON"
       const ponKey = Object.keys(ext).find((k) => /\bpon\b|^pon|slot/i.test(k));
@@ -157,7 +172,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
       if (color) props.cor = color;
       const el = { id: uid('e'), kind, name: name || nextName(kind), lng: p[0], lat: p[1], props };
       if (!color && style.icon) el._icon = style.icon;
-      if (!color && samples.length < 2) samples.push(sampleXml(doc, pm, styleId));
+      if (!color && samples.length < 4 && !sampledKinds.has(kind)) { sampledKinds.add(kind); samples.push(sampleXml(doc, pm, styleId)); }
       elements.push(el);
     }
     for (const coords of lines) {
@@ -165,6 +180,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
       const props = mergeExt({ ...defaultCableProps(tipo), fibras: fiberCount(`${name} ${folder} ${Object.values(ext).join(' ')}`, tipo), cor: style.line || '', obs: desc ? stripHtml(desc).slice(0, 2000) : '', kml: { pasta: folder, ...ext } }, ext, ['fibras', 'tipo']);
       if (/SUBTERR|DUTO|CANALIZ/.test(norm(hint))) props.lancamento = 'subterraneo';
       cables.push({ id: uid('c'), name: name || nextName('cabo'), coords, nodes: coords.map(() => null), props });
+      if (!cableSampled) { cableSampled = true; samples.push(sampleXml(doc, pm, styleId)); }
     }
     for (const ring of polys) {
       if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) ring.push(ring[0]);
@@ -173,6 +189,7 @@ export function parseKml(text, { snapMeters = 3 } = {}) {
   }
 
   snapCables(cables, elements, snapMeters);
+  inferColorsFromCables(elements, cables);
   return { elements, cables, refFeatures, samples };
 }
 
@@ -271,10 +288,47 @@ export async function resolveIconColors(elements, zip, base = '') {
         c = await cache.get(file.name);
       }
     }
-    if (c) e.props.cor = c;
-    else unresolved.set(href, (unresolved.get(href) || 0) + 1);
+    if (c) { e.props.cor = c; delete e.props.corOrigem; }
+    else if (!e.props.cor) unresolved.set(href, (unresolved.get(href) || 0) + 1);
   }
   return unresolved;
+}
+
+// O IXC colore a rede pelos cabos (cada PON com sua cor). Caixa sem cor própria herda a cor do cabo
+// que chega nela: primeiro pelos cabos ligados ao ponto, senão o cabo mais próximo a até 5 m.
+export function inferColorsFromCables(elements, cables) {
+  const colored = cables.filter((c) => /^#[0-9a-f]{6}$/i.test(c.props.cor || ''));
+  if (!colored.length) return 0;
+  const R = 6371008.8, rad = Math.PI / 180;
+  const segDist = (p, a, b) => {
+    const kx = Math.cos(p[1] * rad) * R * rad, ky = R * rad;
+    const ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L));
+    return Math.hypot(ax + t * dx, ay + t * dy);
+  };
+  let n = 0;
+  for (const e of elements) {
+    if (e.props.cor || e.kind === 'poste') continue;
+    let touching = colored.filter((c) => c.nodes.includes(e.id));
+    if (!touching.length) {
+      let best = null, bestD = 5;
+      for (const c of colored) for (let i = 1; i < c.coords.length; i++) {
+        const d = segDist([e.lng, e.lat], c.coords[i - 1], c.coords[i]);
+        if (d < bestD) { bestD = d; best = c; }
+      }
+      if (best) touching = [best];
+    }
+    if (!touching.length) continue;
+    // prefere o cabo de distribuição/backbone (a PON) ao drop do cliente; depois a cor mais frequente
+    const pool = touching.some((c) => c.props.tipo !== 'drop') ? touching.filter((c) => c.props.tipo !== 'drop') : touching;
+    const count = new Map();
+    for (const c of pool) { const k = c.props.cor.toLowerCase(); count.set(k, (count.get(k) || 0) + 1); }
+    e.props.cor = [...count].sort((a, b) => b[1] - a[1])[0][0];
+    e.props.corOrigem = 'cabo';
+    n++;
+  }
+  return n;
 }
 
 // trecho do KML de um ponto sem cor (com o estilo que ele usa), para diagnóstico
