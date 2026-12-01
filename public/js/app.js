@@ -68,6 +68,12 @@ async function loadStyle() {
 }
 
 await store.init();
+// uma vez por projeto salvo: todas as CTOs passam a usar o ícone padrão (caixa de atendimento 3D)
+if (!store.project.ctoIconsPadrao) {
+  resetKindIcon(store.project, 'cto');
+  store.project.ctoIconsPadrao = 1;
+  store.save();
+}
 const style = await loadStyle();
 state.hasGlyphs = !!style.glyphs;
 const v = prefs.view || {};
@@ -1448,6 +1454,12 @@ function stylePanel() {
         p.kindIcons?.[k] ? h('button', { class: 'btn xs', title: 'Voltar ao padrão', onclick: () => { store.checkpoint(); delete p.kindIcons[k]; store.changed(); renderTab(); } }, '↺') : null);
     }),
     h('button', { class: 'btn block', style: { marginTop: '6px' }, onclick: useKmzIcons }, 'Usar os ícones que vieram no KMZ (IXC)'),
+    h('button', { class: 'btn block', style: { marginTop: '6px' }, onclick: () => {
+      store.checkpoint();
+      const n = KIND_ORDER.reduce((t, k) => t + resetKindIcon(store.project, k), 0);
+      store.changed(); renderTab();
+      toast(n ? 'Todos os itens voltaram aos ícones padrão (miniaturas 3D).' : 'Todos os itens já usam os ícones padrão.');
+    } }, 'Voltar todos os itens aos ícones padrão'),
   ];
 }
 
@@ -1991,6 +2003,14 @@ function pickIcon(kind, current, onPick) {
   };
   render();
   m = modal(`Ícone · ${KINDS[kind]?.label || 'item'}`, body, { wide: false });
+}
+
+// tira os ícones escolhidos (do tipo e de cada item) para o tipo voltar ao ícone padrão; devolve quantos itens mudaram
+function resetKindIcon(project, kind) {
+  let n = 0;
+  if (project.kindIcons?.[kind]) { delete project.kindIcons[kind]; n++; }
+  for (const e of project.elements) if (e.kind === kind && e.props?.icone) { delete e.props.icone; n++; }
+  return n;
 }
 
 // usa nos tipos os ícones que vieram no KMZ (o mais comum de cada tipo)
