@@ -200,7 +200,8 @@ export function syncIconCanvas(id, color, selected) {
 
 export const MINI3D = {
   ceo: 'Caixa de emenda 3D',
-  cto: 'Caixa de atendimento 3D',
+  cto: 'CTO 16 portas (dual) 3D',
+  ctosimples: 'Caixa de atendimento simples 3D',
   pop: 'POP / OLT (rack) 3D',
   splitter: 'Splitter 3D',
   armario: 'Armário 3D',
@@ -259,8 +260,44 @@ const DRAW3D = {
     g.beginPath(); g.ellipse(cx - 4.5, 12, 1.6, 4.5, -0.25, 0, Math.PI * 2); g.fill();
     g.fillRect(cx - 6.6, 18, 1.6, 15);
   },
-  // caixa de atendimento: caixa em perspectiva na cor da PON, tampa e portas embaixo
+  // CTO de 16 portas "dual": caixa vertical de cantos arredondados na cor da PON, tampa com travas,
+  // duas fileiras de 8 adaptadores SC/APC verdes embaixo e duas entradas de cabo
   cto(g, color) {
+    groundShadow(g, 21, 45, 15);
+    // cabos de entrada (dual)
+    g.strokeStyle = '#15171c'; g.lineWidth = 2.4; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(17, 40); g.lineTo(15.5, 46); g.moveTo(24, 40); g.lineTo(25.5, 46); g.stroke();
+    // lateral e topo (profundidade)
+    poly(g, [[31, 9], [36, 5.5], [36, 35], [31, 39]], shade(color, -0.5));
+    poly(g, [[12, 6], [16.5, 2.5], [33.5, 2.5], [29, 6]], shade(color, 0.3));
+    poly(g, [[29, 6], [33.5, 2.5], [36, 5.5], [31, 9]], shade(color, 0.05));
+    // frente arredondada
+    const rr = (x, y, w, hh, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + hh, r); g.arcTo(x + w, y + hh, x, y + hh, r); g.arcTo(x, y + hh, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+    g.fillStyle = hgrad(g, 9, 31, [shade(color, 0.18), color, shade(color, -0.22)]);
+    rr(9, 6, 22, 33, 3.2); g.fill();
+    // tampa (painel em relevo)
+    g.strokeStyle = 'rgba(0,0,0,.28)'; g.lineWidth = 0.9;
+    rr(11, 8.5, 18, 20.5, 2.2); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.3)'; g.lineWidth = 0.7;
+    rr(11.6, 9, 17, 19.5, 2); g.stroke();
+    // etiqueta
+    g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(14.5, 12, 11, 4.2);
+    g.fillStyle = shade(color, -0.55); g.font = '700 3.6px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('16', 20, 14.2);
+    g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(14.5, 19, 11, 0.9); g.fillRect(14.5, 21.5, 8, 0.9);
+    // travas laterais
+    g.fillStyle = '#2a2e35';
+    g.fillRect(7.6, 12, 1.8, 4); g.fillRect(7.6, 23, 1.8, 4);
+    // painel de portas: 2 fileiras × 8 adaptadores SC/APC (verdes)
+    g.fillStyle = '#1d2026'; rr(10, 30.4, 20, 7.4, 1.2); g.fill();
+    for (let row = 0; row < 2; row++) for (let i = 0; i < 8; i++) {
+      g.fillStyle = '#22c55e'; g.fillRect(10.9 + i * 2.38, 31.3 + row * 3.3, 1.7, 2.2);
+      g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(11.4 + i * 2.38, 31.9 + row * 3.3, 0.7, 1);
+    }
+    // brilho na borda esquerda
+    g.fillStyle = 'rgba(255,255,255,.32)'; g.fillRect(9.7, 9, 1.1, 20);
+  },
+  // caixa de atendimento simples: caixa em perspectiva na cor da PON, tampa e portas embaixo
+  ctosimples(g, color) {
     groundShadow(g, 22, 44, 15);
     poly(g, [[9, 13], [15, 8], [35, 8], [29, 13]], shade(color, 0.35));
     poly(g, [[29, 13], [35, 8], [35, 37], [29, 42]], shade(color, -0.45));
