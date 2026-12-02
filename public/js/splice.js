@@ -1,6 +1,7 @@
 // Diagrama de fusões de uma CEO/CTO: fibras dos cabos (cores ABNT), splitters e ligações
 import { ABNT, SPLITTERS } from './config.js';
 import { store, uid } from './store.js';
+import { cableColor } from './render.js';
 import { h, clear, modal, select, toast } from './ui.js';
 
 export function fiberColor(n) { return ABNT[(n - 1) % 12]; }
@@ -89,7 +90,7 @@ export function openSplice(boxId, onChange) {
       const tube = total > 12 ? h('b', { class: 'tube', style: { background: ABNT[(t - 1) % 12][1] }, title: `Tubo ${t} (${ABNT[(t - 1) % 12][0]})` }) : null;
       rows.push(h('div', { class: 'fiber-row' }, side === 'right' ? tube : null, port(`c:${c.id}:${n}`, col, `${total > 12 ? `T${t}·` : ''}F${n}`, side), side === 'left' ? tube : null));
     }
-    return h('div', { class: 'cable-block' }, h('div', { class: 'cable-head' }, h('b', null, c.name), h('small', null, `${total} FO · ${pos}`)), ...rows);
+    return h('div', { class: 'cable-block', style: { borderLeft: `4px solid ${cableColor(c)}` } }, h('div', { class: 'cable-head' }, h('b', null, h('span', { class: 'swatch', style: { background: cableColor(c), marginRight: '6px' } }), c.name), h('small', null, `${total} FO · ${pos}`)), ...rows);
   }
 
   function splitterBlock(s, i) {
