@@ -65,8 +65,10 @@ class Store {
     this.history = [];
     this.future = [];
     this.listeners = new Set();
-    this.saveTimer = null;
     this.lastSaveError = null;
+    this.dirty = false;      // há edições ainda não salvas
+    this.edits = 0;          // quantas edições desde o último "Salvar edições"
+    this.savedAt = null;
   }
 
   // carrega do IndexedDB (ou migra do localStorage da versão anterior)
@@ -89,29 +91,44 @@ class Store {
 
   // chame ANTES de alterar o projeto
   checkpoint() {
+    this.edits++;
     this.history.push(JSON.stringify(this.project));
     if (this.history.length > MAX_HISTORY) this.history.shift();
     this.future = [];
   }
 
-  // chame DEPOIS de alterar
+  // chame DEPOIS de alterar. NÃO grava: as edições ficam pendentes até o usuário clicar em "Salvar edições"
   changed(what = 'all') {
-    clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.save(), 400);
+    this.dirty = true;
     for (const fn of this.listeners) fn(what);
   }
 
+  // grava no navegador (botão "Salvar edições" / Ctrl+S)
   async save() {
     const json = JSON.stringify(this.project);
     try {
       await idbSet('project', json);
       this.lastSaveError = null;
+      this.dirty = false;
+      this.edits = 0;
+      this.savedAt = new Date();
       for (const fn of this.listeners) fn('saved');
     } catch (e) {
-      try { localStorage.setItem(KEY, json); this.lastSaveError = null; return; } catch { /* sem espaço */ }
+      try { localStorage.setItem(KEY, json); this.lastSaveError = null; this.dirty = false; this.edits = 0; this.savedAt = new Date(); for (const fn of this.listeners) fn('saved'); return; } catch { /* sem espaço */ }
       this.lastSaveError = e;
       for (const fn of this.listeners) fn('save-error');
     }
+  }
+
+  // volta ao último estado salvo (descarta as edições pendentes)
+  async discard() {
+    let raw = null;
+    try { raw = await idbGet('project'); } catch { /* ignore */ }
+    if (!raw) { try { raw = localStorage.getItem(KEY); } catch { /* ignore */ } }
+    this.project = raw ? normalize(typeof raw === 'string' ? JSON.parse(raw) : raw) : emptyProject();
+    this.history = []; this.future = [];
+    this.dirty = false; this.edits = 0;
+    for (const fn of this.listeners) fn('all');
   }
 
   undo() {

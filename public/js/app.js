@@ -6,7 +6,7 @@ import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsag
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
-import { fmtUTM, parseCoordinate, polygonArea, fmtArea, locateOnCable, viability, csvToFeatures, featureName, readShapefile } from './tools.js';
+import { nearestOnLine, fmtUTM, parseCoordinate, polygonArea, fmtArea, locateOnCable, viability, csvToFeatures, featureName, readShapefile } from './tools.js';
 import { BUILTIN, MINI3D, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
@@ -617,7 +617,7 @@ function refreshHandles() {
 
 store.on((what) => {
   if (what === 'save-error') { toast('Não foi possível salvar no navegador (espaço cheio?). Exporte o projeto em JSON.', 'error', 8000); return; }
-  if (what === 'saved') { markSaved(); updateStatus(); return; }
+  if (what === 'saved') { markSaved(); updateStatus(); syncUndo(); return; }
   if (state.sel && !(state.sel.type === 'el' ? store.el(state.sel.id) : store.cable(state.sel.id))) state.sel = null;
   refreshMap(what === 'drag');
   if (what !== 'drag') {
@@ -679,6 +679,7 @@ function setTool(tool) {
   state.measure = [];
   state.overlayEdit = null;
   if (tool !== 'move') state.moveId = null;
+  if (tool !== 'connect') state.connect = null;
   map.doubleClickZoom[(tool === 'select') ? 'enable' : 'disable']();
   map.getCanvas().style.cursor = tool === 'select' ? '' : 'crosshair';
   renderBanner();
@@ -707,6 +708,7 @@ map.on('click', (ev) => {
   }
   if (t.startsWith('add:')) { addElementAt(t.slice(4), p, ll); return; }
   if (t === 'move') { moveTo(p, ll); return; }
+  if (t === 'connect') { connectClick(p); return; }
   if (t === 'cable' || t === 'drop') { addDraftPoint(p, ll); return; }
   if (t === 'measure') { state.measure.push(ll); renderBanner(); refreshDraft(); }
   if (t === 'viab') { setTool('select'); runViability(ll); return; }
@@ -764,6 +766,92 @@ map.on('contextmenu', (ev) => {
     { label: `Copiar ${ll[1].toFixed(6)}, ${ll[0].toFixed(6)}`, icon: 'copy', fn: () => copyText(`${ll[1].toFixed(6)}, ${ll[0].toFixed(6)}`) },
   ]);
 });
+
+/* ------------------------------------------- ligar cabos já lançados às caixas (CTO/CEO/POP) ------------------------------------------- */
+const BOXES = ['cto', 'ceo', 'pop', 'reserva', 'cliente'];
+/**
+ * Liga o cabo à caixa: se um vértice já está na caixa (até 3 m) ou num poste onde a caixa está, ele passa a ser a caixa;
+ * se o cabo passa perto, ganha um vértice na caixa; se termina perto, é estendido até ela.
+ */
+function connectCableToBox(cable, box, maxDist = 60) {
+  const P = [box.lng, box.lat];
+  if (cable.nodes.includes(box.id)) return { ok: false, msg: `${cable.name} já está ligado a ${box.name}.` };
+  const n = nearestOnLine(cable.coords, P);
+  const vNode = cable.nodes[n.vertex] && store.el(cable.nodes[n.vertex]);
+  if (n.vdist <= 3 && (!vNode || ['poste', 'reserva', 'marcador'].includes(vNode.kind))) {
+    cable.nodes[n.vertex] = box.id;
+    cable.coords[n.vertex] = [...P];
+    return { ok: true, msg: `${cable.name} ligado a ${box.name}.` };
+  }
+  if (n.dist > maxDist) return { ok: false, msg: `${box.name} está a ${fmtM(n.dist)} do cabo ${cable.name} (máx. ${maxDist} m).` };
+  const last = cable.coords.length - 1;
+  if (n.i === 1 && n.t <= 0.02 && dist(cable.coords[0], P) > 0.5) {
+    cable.coords.unshift([...P]); cable.nodes.unshift(box.id);
+    return { ok: true, msg: `${cable.name} estendido até ${box.name} (${fmtM(n.dist)}).` };
+  }
+  if (n.i === last && n.t >= 0.98 && dist(cable.coords[last], P) > 0.5) {
+    cable.coords.push([...P]); cable.nodes.push(box.id);
+    return { ok: true, msg: `${cable.name} estendido até ${box.name} (${fmtM(n.dist)}).` };
+  }
+  // passa pela caixa: novo vértice no lugar da caixa, entre os dois do trecho
+  cable.coords.splice(n.i, 0, [...P]);
+  cable.nodes.splice(n.i, 0, box.id);
+  return { ok: true, msg: `${cable.name} agora passa por ${box.name}.` };
+}
+
+// desliga o cabo da caixa (o traçado fica; as fusões desse cabo na caixa são removidas)
+function disconnectCable(cable, box) {
+  store.checkpoint();
+  cable.nodes = cable.nodes.map((nd) => (nd === box.id ? null : nd));
+  if (Array.isArray(box.props.fusoes)) box.props.fusoes = box.props.fusoes.filter(([a, b]) => !a.startsWith(`c:${cable.id}:`) && !b.startsWith(`c:${cable.id}:`));
+  store.changed();
+  toast(`${cable.name} desligado de ${box.name}.`);
+}
+
+// modo "conectar": caixa escolhida → clique nos cabos; ou cabo escolhido → clique na caixa
+function startConnect({ box = null, cable = null }) {
+  setTool('connect');
+  state.connect = { box: box?.id || null, cable: cable?.id || null };
+  renderBanner();
+}
+// procura no ponto só itens de um tipo ('cable' ou 'el'), com tolerância maior
+function pickType(point, type, tol = 10) {
+  const layers = PICK_LAYERS.filter((l) => map.getLayer(l));
+  const feats = map.queryRenderedFeatures([[point.x - tol, point.y - tol], [point.x + tol, point.y + tol]], { layers });
+  const f = feats.find((x) => x.properties.rtype === type);
+  return f ? { type, id: f.properties.ref } : null;
+}
+function connectClick(point) {
+  const c = state.connect || {};
+  const hit = c.box ? pickType(point, 'cable') : c.cable ? pickType(point, 'el') : pickAt(point, 9);
+  const box = c.box ? store.el(c.box) : hit?.type === 'el' ? store.el(hit.id) : null;
+  const cable = c.cable ? store.cable(c.cable) : hit?.type === 'cable' ? store.cable(hit.id) : null;
+  if (c.box && hit?.type !== 'cable') { toast('Clique em cima de um cabo.', 'warn'); return; }
+  if (c.cable && hit?.type !== 'el') { toast('Clique em cima de uma caixa.', 'warn'); return; }
+  if (!box || !cable) return;
+  store.checkpoint();
+  const r = connectCableToBox(cable, box);
+  if (r.ok) store.changed(); else store.history.pop();
+  toast(r.msg, r.ok ? 'info' : 'warn', 6000);
+  if (c.cable) { setTool('select'); select_({ type: 'el', id: box.id }); }
+}
+
+// em lote: liga às caixas os cabos que passam a até X m delas (ex.: KMZ importado com vértices fora do lugar)
+function connectNearby(maxDist = 5) {
+  const p = store.project;
+  store.checkpoint();
+  let n = 0;
+  for (const box of p.elements.filter((e) => ['cto', 'ceo', 'pop'].includes(e.kind))) {
+    for (const cable of p.cables) {
+      if (cable.nodes.includes(box.id)) continue;
+      const near = nearestOnLine(cable.coords, [box.lng, box.lat]);
+      if (near.dist > maxDist) continue;
+      if (connectCableToBox(cable, box, maxDist).ok) n++;
+    }
+  }
+  if (n) store.changed(); else store.history.pop();
+  toast(n ? `${n} ligações de cabo criadas (cabos a até ${maxDist} m das caixas).` : `Nenhum cabo solto a até ${maxDist} m das caixas.`, n ? 'info' : 'warn', 7000);
+}
 
 // caixa/reserva solta em cima de um poste: encaixa no poste e os cabos do poste passam a chegar nela
 function placeOnPole(el) {
@@ -967,6 +1055,7 @@ document.addEventListener('keydown', (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? store.redo() : store.undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); store.redo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); document.activeElement?.blur?.(); setTimeout(saveEdits, 0); return; }
   if (typing || document.querySelector('.modal-back')) return;
   if (e.key === 'Escape' && state.drag?.started) {
     // cancela o arrasto: volta ao lugar de antes
@@ -1042,7 +1131,9 @@ function updateStatus() {
     totalsText = `${p.elements.length} elementos · ${p.cables.length} cabos · ${fmtM(p.cables.reduce((t, x) => t + lineLength(x.coords), 0))}`;
   }
   const parts = [
-    h('span', { class: `save${savedAt ? ' ok' : ''}` }, savedAt ? `Salvo no navegador às ${savedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Salvo automaticamente no navegador'),
+    store.dirty
+      ? h('span', { class: 'save pending' }, `${store.edits || ''} ${store.edits === 1 ? 'edição não salva' : 'edições não salvas'} — clique em "Salvar edições" (Ctrl+S)`.trim())
+      : h('span', { class: `save${savedAt ? ' ok' : ''}` }, savedAt ? `Edições salvas às ${savedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Tudo salvo'),
     h('span', null, totalsText),
     h('span', null, `Câmera: ${fmtM(cameraAltitude())}`),
   ];
@@ -1068,6 +1159,13 @@ function renderBanner() {
     clear(banner, h('span', { class: 'swatch', style: { background: KINDS[k].color } }), h('b', null, `Adicionar ${KINDS[k].label}`),
       h('span', { class: 'muted' }, ['cto', 'ceo', 'reserva'].includes(k) ? 'clique no mapa — perto de um poste, encaixa nele' : 'clique no mapa'),
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Concluir (Esc)'));
+    return;
+  }
+  if (t === 'connect') {
+    const c = state.connect || {};
+    const what = c.box ? `clique nos cabos que chegam em ${store.el(c.box)?.name || 'caixa'}` : c.cable ? `clique na caixa onde ${store.cable(c.cable)?.name || 'o cabo'} chega` : 'clique na caixa e no cabo';
+    clear(banner, icon('link', 18), h('b', null, 'Conectar cabo'), h('span', { class: 'muted' }, what),
+      h('button', { class: 'btn xs primary', onclick: () => { const b = c.box; setTool('select'); if (b) select_({ type: 'el', id: b }); } }, 'Concluir (Esc)'));
     return;
   }
   if (t === 'viab') {
@@ -1227,7 +1325,22 @@ function renderElementProps(e) {
       h('tr', null, h('td', null, `Splitters ${b.splitterList.join(', ') || '—'}`), h('td', null, `−${b.splitter.toFixed(2)} dB`)),
       h('tr', null, h('td', null, h('b', null, 'Sinal estimado')), h('td', null, h('span', { class: `badge ${b.ok ? 'ok' : 'bad'}` }, `${b.rx.toFixed(2)} dBm`))))));
   }
-  if (cables.length) {
+  if (BOXES.includes(e.kind)) {
+    // cabos soltos que passam perto (sugestão para ligar com um clique)
+    const near = store.project.cables.filter((c) => !c.nodes.includes(e.id))
+      .map((c) => ({ c, d: nearestOnLine(c.coords, [e.lng, e.lat]).dist })).filter((x) => x.d <= 30).sort((a2, b2) => a2.d - b2.d).slice(0, 6);
+    parts.push(h('h4', null, `Cabos conectados (${cables.length})`),
+      ...cables.map((c) => h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '4px' } },
+        h('button', { class: 'list-item', style: { flex: 1, minWidth: 0 }, onclick: () => select_({ type: 'cable', id: c.id }) }, h('span', { class: 'swatch', style: { background: CABLE_TYPES[c.props.tipo]?.color } }), c.name, h('small', null, `${c.props.fibras} FO`)),
+        h('button', { class: 'btn xs', title: 'Desligar este cabo da caixa (o traçado fica)', onclick: () => disconnectCable(c, e) }, 'desligar'))),
+      h('button', { class: 'btn block', style: { margin: '6px 0' }, onclick: () => startConnect({ box: e }) }, icon('link', 16), 'Conectar cabo (clique no cabo no mapa)'),
+      near.length ? h('div', { class: 'hint', style: { padding: '8px 10px' } },
+        h('p', { class: 'muted', style: { margin: '0 0 6px' } }, 'Cabos que passam perto e não estão ligados:'),
+        ...near.map(({ c, d }) => h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '6px', marginBottom: '4px' } },
+          h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${c.name} · ${c.props.fibras} FO`),
+          h('small', { class: 'muted' }, fmtM(d)),
+          h('button', { class: 'btn xs primary', onclick: () => { store.checkpoint(); const r = connectCableToBox(c, e); if (r.ok) store.changed(); else store.history.pop(); toast(r.msg, r.ok ? 'info' : 'warn'); } }, 'ligar')))) : null);
+  } else if (cables.length) {
     parts.push(h('h4', null, `Cabos conectados (${cables.length})`),
       ...cables.map((c) => h('button', { class: 'list-item', onclick: () => select_({ type: 'cable', id: c.id }) }, h('span', { class: 'swatch', style: { background: CABLE_TYPES[c.props.tipo]?.color } }), c.name, h('small', null, `${c.props.fibras} FO`))));
   }
@@ -1346,15 +1459,35 @@ const TOOLS = [
   '|',
   ['measure', 'measure', 'Medir distância', 'N'],
   ['streetview', 'streetview', 'Foto da rua', 'S'],
-  '|', 'undo', 'redo',
+  '|', 'undo', 'redo', '|', 'save', 'discard',
 ];
-let undoBtn = null, redoBtn = null;
+let undoBtn = null, redoBtn = null, saveBtn = null, discardBtn = null;
+
+// edições só são gravadas quando o usuário manda (botão "Salvar edições" ou Ctrl+S)
+async function saveEdits() {
+  if (!store.dirty) { toast('Nada para salvar: tudo já está salvo.'); return; }
+  await store.save();
+  if (!store.dirty) toast('Edições salvas.');
+}
+async function discardEdits() {
+  if (!store.dirty) { toast('Não há edições pendentes.'); return; }
+  if (!confirm(`Descartar ${store.edits || 'as'} edições não salvas e voltar ao último salvamento?`)) return;
+  for (const o of store.project.overlays) removeOverlayLayer(o);
+  state.sel = null;
+  await store.discard();
+  for (const o of store.project.overlays) addOverlayLayer(o);
+  drawExtLayers();
+  toast('Edições descartadas: o projeto voltou ao último salvamento.');
+}
+window.addEventListener('beforeunload', (e) => { if (store.dirty) { e.preventDefault(); e.returnValue = ''; } });
 function renderToolbar() {
   document.getElementById('ctl-pegman').classList.toggle('active', state.tool === 'streetview');
   clear(toolbar, TOOLS.map((t) => {
     if (t === '|') return h('span', { class: 'tb-sep' });
     if (t === 'undo') return (undoBtn = h('button', { class: 'tb-btn', dataset: { tip: 'Desfazer', key: 'Ctrl+Z' }, 'aria-label': 'Desfazer', onclick: () => store.undo() }, icon('undo', 19)));
     if (t === 'redo') return (redoBtn = h('button', { class: 'tb-btn', dataset: { tip: 'Refazer', key: 'Ctrl+Y' }, 'aria-label': 'Refazer', onclick: () => store.redo() }, icon('redo', 19)));
+    if (t === 'save') return (saveBtn = h('button', { class: 'tb-save', dataset: { tip: 'Gravar as edições no navegador', key: 'Ctrl+S' }, onclick: saveEdits }, icon('save', 17), h('span', null, 'Salvar edições'), h('b', { class: 'count' })));
+    if (t === 'discard') return (discardBtn = h('button', { class: 'tb-btn', dataset: { tip: 'Descartar edições não salvas' }, 'aria-label': 'Descartar edições', onclick: discardEdits }, icon('close', 18)));
     const [tool, ic, label, key, color] = t;
     return h('button', { class: `tb-btn${state.tool === tool ? ' active' : ''}`, dataset: { tip: label, key }, 'aria-label': label,
       onclick: () => setTool(state.tool === tool && tool !== 'select' ? 'select' : tool) },
@@ -1363,7 +1496,13 @@ function renderToolbar() {
   syncUndo();
 }
 const renderDock = renderToolbar;
-function syncUndo() { if (!undoBtn) return; undoBtn.disabled = !store.history.length; redoBtn.disabled = !store.future.length; }
+function syncUndo() {
+  if (!undoBtn) return;
+  undoBtn.disabled = !store.history.length; redoBtn.disabled = !store.future.length;
+  saveBtn.classList.toggle('pending', store.dirty);
+  saveBtn.querySelector('.count').textContent = store.dirty && store.edits ? store.edits : '';
+  discardBtn.disabled = !store.dirty;
+}
 
 /* ------------------------------------------------------------------ dicas ------------------------------------------------------------------ */
 
@@ -1417,6 +1556,8 @@ function itemMenu(sel, x, y) {
     { label: 'Propriedades', icon: 'settings', fn: () => select_(sel) },
     isEl ? { label: 'Mover para… (clique no novo local)', icon: 'select', fn: () => startMove(obj.id) } : null,
     !isEl ? { label: 'Localizar rompimento neste cabo (OTDR)', icon: 'target', fn: () => { ana.otdrCable = obj.id; openTab('analysis'); if (!prefs.drawerOpen) setDrawer(true); } } : null,
+    isEl && BOXES.includes(obj.kind) ? { label: 'Conectar cabos a esta caixa…', icon: 'link', fn: () => startConnect({ box: obj }) } : null,
+    !isEl ? { label: 'Conectar este cabo a uma caixa…', icon: 'link', fn: () => startConnect({ cable: obj }) } : null,
     isEl && ['ceo', 'cto'].includes(obj.kind) ? { label: 'Diagrama de fusões', icon: 'fusion', fn: () => openSplice(obj.id, () => renderProps()) } : null,
     { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(center, obj.name) },
     { label: obj.hidden ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { obj.hidden = !obj.hidden; if (obj.hidden && state.sel?.id === obj.id) state.sel = null; store.changed(); } },
@@ -1853,6 +1994,7 @@ function placesPanel() {
           { label: 'Fechar todos e abrir um KML/KMZ', icon: 'folder', fn: () => importKml(true) },
           { label: 'Novo projeto vazio (junto com os abertos)', icon: 'folder', fn: () => { store.checkpoint(); const g = store.addGroup(); store.project.activeGroup = g.id; store.changed(); toast(`"${g.name}" criado. Os novos itens vão para ele.`); } },
           { label: 'Remover pontos e cabos duplicados', icon: 'trash', fn: dedupeProject },
+          { label: 'Ligar às caixas os cabos que passam a até 5 m', icon: 'link', fn: () => connectNearby(5) },
           { label: 'Colorir caixas pela cor do cabo (PON)', icon: 'cable', fn: colorBoxesFromCables },
           { label: 'Diagnóstico de cores do último KMZ', icon: 'help', fn: () => colorReport() },
           '-',
