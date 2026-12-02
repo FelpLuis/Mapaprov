@@ -359,3 +359,12 @@ body.table-open #controls { bottom: calc(38vh + 40px); }
   #print-area img { width: 100%; height: auto; }
   html, body { background: #fff; overflow: visible; }
 }
+
+/* ---------------- salvar edições ---------------- */
+.tb-save { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; flex: none; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); cursor: pointer; font-weight: 700; font-size: 12.5px; white-space: nowrap; }
+.tb-save:hover { color: var(--fg); border-color: var(--muted); }
+.tb-save.pending { background: var(--brand-yellow); border-color: var(--brand-yellow); color: #140058; }
+.tb-save .count:empty { display: none; }
+.tb-save .count { background: #140058; color: var(--brand-yellow); border-radius: 999px; padding: 0 7px; font-size: 11px; }
+#status .save.pending { color: var(--brand-yellow); font-weight: 600; }
+#status .save.pending::before { content: "●"; margin-right: 6px; }

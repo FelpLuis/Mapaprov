@@ -124,6 +124,11 @@ A pasta `public/modelos/` fica fora do git.
 - **Medir distância ou área**; **coordenadas UTM (SIRGAS 2000)** no rodapé; a busca aceita coordenadas decimais,
   graus/minutos/segundos e UTM ("23K 354899 7357099").
 - **Exportar imagem do mapa (PNG)** e **imprimir/salvar PDF** com título, data, coordenada, norte, legenda e escala.
+- **Ligar cabos já lançados às caixas**: no painel da CTO/CEO, *Conectar cabo* e clique no cabo (se ele passa perto,
+  ganha um ponto na caixa; se termina perto, é estendido até ela). O painel sugere os cabos que passam a até 30 m e
+  ainda estão soltos (*ligar*); cada cabo ligado tem *desligar*. Em lote: *Projetos → … → Ligar às caixas os cabos que
+  passam a até 5 m*. No diagrama de fusões: *Entrada SPL* (fibra do cabo → entrada do splitter) e *Drops → saídas do SPL*
+  (anota a porta no cliente).
 - **Mover itens**: com *Selecionar* (V), arraste qualquer pino, caixa ou poste (os cabos acompanham). Solta uma
   CTO/CEO/reserva em cima de um poste e ela se instala nele. `Esc` durante o arrasto cancela. Também há
   *botão direito → Mover para…*.
@@ -149,7 +154,7 @@ A pasta `public/modelos/` fica fora do git.
 
 Cabo selecionado: arraste os pontos brancos; `Shift+clique` no cabo insere ponto; `Alt+clique` em um ponto remove.
 
-O projeto fica salvo **no navegador de quem está usando** (IndexedDB, sem o limite de ~5 MB de antes; o projeto antigo é migrado sozinho). *Projetos → … → Remover pontos e cabos duplicados* limpa o que ficou repetido de importações anteriores. Para guardar ou compartilhar, use *Projetos → … → Salvar arquivo do projeto* ou exporte em KMZ.
+As inclusões e edições **só são gravadas quando você clica em "Salvar edições"** (barra de ferramentas ou `Ctrl+S`); até lá ficam pendentes (o rodapé mostra quantas) e "Descartar" volta ao último salvamento. O navegador avisa se você tentar fechar com edições pendentes. O projeto fica salvo **no navegador de quem está usando** (IndexedDB, sem o limite de ~5 MB de antes; o projeto antigo é migrado sozinho). *Projetos → … → Remover pontos e cabos duplicados* limpa o que ficou repetido de importações anteriores. Para guardar ou compartilhar, use *Projetos → … → Salvar arquivo do projeto* ou exporte em KMZ.
 
 ## Instalação no servidor (190.111.110.13)
 

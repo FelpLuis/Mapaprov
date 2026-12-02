@@ -107,10 +107,12 @@ export function openSplice(boxId, onChange) {
 
   function render() {
     const cables = store.cablesAt(box.id);
+    // alimentação à esquerda, drops (clientes) à direita; sem drops, divide os cabos entre os dois lados
+    const drops = cables.filter((c) => c.props.tipo === 'drop'), feed = cables.filter((c) => c.props.tipo !== 'drop');
     const left = [], right = [];
-    cables.forEach((c, i) => (i % 2 === 0 ? left : right).push(c));
+    if (drops.length && feed.length) { left.push(...feed); right.push(...drops); } else cables.forEach((c, i) => (i % 2 === 0 ? left : right).push(c));
     clear(diagram,
-      h('div', { class: 'col' }, left.length ? left.map((c) => cableBlock(c, 'left')) : h('p', { class: 'muted' }, 'Nenhum cabo chega nesta caixa. Desenhe um cabo terminando ou passando por ela.')),
+      h('div', { class: 'col' }, left.length ? left.map((c) => cableBlock(c, 'left')) : h('p', { class: 'muted' }, 'Nenhum cabo ligado a esta caixa. Feche o diagrama e use "Conectar cabo" no painel da caixa (ou botão direito na caixa → Conectar cabos).')),
       h('div', { class: 'col mid' }, box.props.splitters.map(splitterBlock)),
       h('div', { class: 'col' }, right.map((c) => cableBlock(c, 'right'))));
 
@@ -123,6 +125,7 @@ export function openSplice(boxId, onChange) {
       h('span', { class: 'sep' }),
       h('span', null, 'Fusão sequencial '), a, h('span', null, '↔'), b,
       h('button', { class: 'btn', onclick: () => autoFuse(a.value, b.value) }, 'Fusionar F1…Fn'),
+      ...splTools(cables),
       h('span', { class: 'grow' }),
       h('span', { class: 'muted' }, pending ? `Selecionada: ${portLabel(pending)} — clique no destino` : 'Clique em uma fibra/porta e depois na outra para fusionar.'));
 
@@ -132,6 +135,51 @@ export function openSplice(boxId, onChange) {
         h('td', null, i + 1), h('td', null, portLabel(f[0])), h('td', null, '↔'), h('td', null, portLabel(f[1])),
         h('td', null, h('button', { class: 'btn ghost xs', onclick: () => mutate(() => fus.splice(i, 1)) }, 'remover')))))) : h('p', { class: 'muted' }, 'Nenhuma fusão ainda.'));
     requestAnimationFrame(drawLines);
+  }
+
+  // conexões de splitter (SPL): fibra de alimentação → entrada; drops → saídas (anota a porta no cliente)
+  const allOuts = () => box.props.splitters.flatMap((sp) => Array.from({ length: Number(sp.tipo.split('x')[1]) || 2 }, (_, k) => `s:${sp.id}:${k + 1}`));
+  function splTools(cables) {
+    if (!box.props.splitters.length) return [];
+    const feeders = cables.filter((c) => c.props.tipo !== 'drop');
+    const drops = cables.filter((c) => c.props.tipo === 'drop');
+    const out = [h('span', { class: 'sep' })];
+    if (feeders.length) {
+      let cab = feeders[0].id, fib = 1, spl = box.props.splitters[0].id;
+      const fibSel = () => select(Array.from({ length: Number(store.cable(cab)?.props.fibras) || 1 }, (_, i) => [i + 1, `F${i + 1} ${fiberColor(i + 1)[0]}`]), fib, (v) => { fib = Number(v); });
+      let fs = fibSel();
+      const cs = select(feeders.map((c) => [c.id, c.name]), cab, (v) => { cab = v; fib = 1; const n = fibSel(); fs.replaceWith(n); fs = n; });
+      out.push(h('span', null, 'Entrada SPL: '), cs, fs, h('span', null, '→'),
+        select(box.props.splitters.map((sp, i) => [sp.id, `Splitter ${i + 1} (${sp.tipo})`]), spl, (v) => { spl = v; }),
+        h('button', { class: 'btn', onclick: () => {
+          const u = used(), kf = `c:${cab}:${fib}`, ki = `s:${spl}:in`;
+          if (u.has(kf) || u.has(ki)) { toast(u.has(ki) ? 'Essa entrada de splitter já está ligada.' : 'Essa fibra já está fusionada.', 'warn'); return; }
+          mutate(() => box.props.fusoes.push([kf, ki]));
+        } }, 'Ligar'));
+    }
+    if (drops.length) {
+      out.push(h('button', { class: 'btn primary', title: 'Liga cada drop numa saída livre do splitter e anota a porta no cliente', onclick: () => {
+        const u = used();
+        const outs = allOuts();
+        const free = outs.filter((k) => !u.has(k));
+        let n = 0;
+        mutate(() => {
+          for (const d of drops) {
+            const kf = `c:${d.id}:1`;
+            if (u.has(kf)) continue;
+            const o = free.shift();
+            if (!o) break;
+            box.props.fusoes.push([o, kf]);
+            const cli = d.nodes.map((x) => x && store.el(x)).find((x) => x && x.id !== box.id && x.kind === 'cliente');
+            if (cli) cli.props.porta = String(outs.indexOf(o) + 1);
+            n++;
+          }
+        });
+        const sobra = drops.filter((d) => !used().has(`c:${d.id}:1`)).length;
+        toast(n ? `${n} drops ligados às saídas do splitter${sobra ? ` · ${sobra} sem saída livre` : ''}.` : 'Todos os drops já estão ligados (ou não há saída livre).', n ? 'info' : 'warn', 6000);
+      } }, `Drops → saídas do SPL (${drops.length})`));
+    }
+    return out;
   }
 
   function autoFuse(aId, bId) {
@@ -158,8 +206,10 @@ export function openSplice(boxId, onChange) {
       const el = diagram.querySelector(`[data-key="${CSS.escape(key)}"]`);
       if (!el) return null;
       const r = el.getBoundingClientRect();
-      const isRight = el.classList.contains('right');
-      return { x: (isRight ? r.left : r.right) - r0.left + wrap.scrollLeft, y: r.top + r.height / 2 - r0.top + wrap.scrollTop, dir: isRight ? -1 : 1 };
+      // portas de cabo: ligam pelo lado voltado para o centro; splitter: entrada pela esquerda, saídas pela direita
+      let toLeft = el.classList.contains('right');
+      if (key.startsWith('s:')) toLeft = key.endsWith(':in');
+      return { x: (toLeft ? r.left : r.right) - r0.left + wrap.scrollLeft, y: r.top + r.height / 2 - r0.top + wrap.scrollTop, dir: toLeft ? -1 : 1 };
     };
     for (const [a, b] of box.props.fusoes) {
       const p = anchor(a), q = anchor(b);

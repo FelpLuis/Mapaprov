@@ -212,3 +212,21 @@ export async function readShapefile(file) {
   const list = Array.isArray(gj) ? gj : [gj];
   return list.flatMap((x) => x.features || []);
 }
+
+/* ----------------------------------------------- ponto do cabo mais próximo de um local ----------------------------------------------- */
+// devolve { i (índice do vértice final do trecho), t (0–1 ao longo do trecho), dist (m), point, vertex (vértice mais próximo), vdist }
+export function nearestOnLine(coords, P) {
+  const kx = 6371008.8 * RAD * Math.cos(P[1] * RAD), ky = 6371008.8 * RAD;
+  let best = { i: 1, t: 0, dist: Infinity, point: coords[0] };
+  for (let i = 1; i < coords.length; i++) {
+    const a = coords[i - 1], b = coords[i];
+    const ax = (a[0] - P[0]) * kx, ay = (a[1] - P[1]) * ky, bx = (b[0] - P[0]) * kx, by = (b[1] - P[1]) * ky;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L));
+    const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < best.dist) best = { i, t, dist: d, point: lerp(a, b, t) };
+  }
+  let vertex = 0, vdist = Infinity;
+  coords.forEach((c, k) => { const d = dist(c, P); if (d < vdist) { vdist = d; vertex = k; } });
+  return { ...best, vertex, vdist };
+}
