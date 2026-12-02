@@ -368,3 +368,15 @@ body.table-open #controls { bottom: calc(38vh + 40px); }
 .tb-save .count { background: #140058; color: var(--brand-yellow); border-radius: 999px; padding: 0 7px; font-size: 11px; }
 #status .save.pending { color: var(--brand-yellow); font-weight: 600; }
 #status .save.pending::before { content: "●"; margin-right: 6px; }
+
+/* ---------------- equipamentos do POP ---------------- */
+.pop-grid { display: grid; grid-template-columns: repeat(4, minmax(190px, 1fr)); gap: 56px; padding: 16px 20px; position: relative; z-index: 1; min-width: 980px; align-items: start; }
+.pop-grid .col { display: flex; flex-direction: column; gap: 14px; }
+.pop-grid h5 { margin: 0 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); }
+.cable-block.equip { min-width: 190px; }
+.dio-rows { display: flex; flex-direction: column; }
+.dio-cap, .dio-row { display: flex; justify-content: space-between; gap: 6px; }
+.dio-cap small { color: var(--muted); font-size: 10.5px; padding: 0 4px; }
+.dio-row .port { min-width: 64px; }
+.port.trace { border-color: var(--brand-yellow); background: rgba(251, 188, 4, .18); opacity: 1; }
+.fusion-line.hl { stroke-width: 4.5; opacity: 1; filter: drop-shadow(0 0 3px rgba(251, 188, 4, .8)); }
