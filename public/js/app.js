@@ -6,6 +6,7 @@ import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsag
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
+import { fmtUTM, parseCoordinate, polygonArea, fmtArea, locateOnCable, viability, csvToFeatures, featureName, readShapefile } from './tools.js';
 import { BUILTIN, MINI3D, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
 import { enableGoogle3D, disableGoogle3D, googleActive } from './google3d.js';
@@ -43,7 +44,7 @@ const state = {
   measure: [],
   drag: null,
   overlayEdit: null,       // id da imagem de planta em ajuste
-  tab: ['places', 'style', 'layers', 'bom', 'help', 'settings'].includes(prefs.drawerTab) ? prefs.drawerTab : 'places',
+  tab: ['places', 'style', 'layers', 'analysis', 'bom', 'help', 'settings'].includes(prefs.drawerTab) ? prefs.drawerTab : 'places',
   hasGlyphs: false,
   basemapOk: false,
 };
@@ -175,6 +176,12 @@ map.on('load', () => {
       layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
       paint: { 'text-color': '#fde68a', 'text-halo-color': '#140058', 'text-halo-width': 1.4 } });
   }
+  map.addLayer({ id: 'draft-fill', type: 'fill', source: 'draft', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#00ceff', 'fill-opacity': 0.15 } });
+  map.addSource('ana', { type: 'geojson', data: EMPTY });
+  map.addSource('ana-otdr', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'ana-line', type: 'line', source: 'ana', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': ['get', 'cor'], 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
+  map.addLayer({ id: 'ana-pt', type: 'circle', source: 'ana', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#00ceff', 'circle-radius': 8, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  map.addLayer({ id: 'otdr-pt', type: 'circle', source: 'ana-otdr', paint: { 'circle-color': ['match', ['get', 'kind'], 'rompimento', '#ff3b30', '#fbbc04'], 'circle-radius': ['match', ['get', 'kind'], 'rompimento', 11, 6], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-pitch-alignment': 'map' } });
   map.addLayer({ id: 'draft-line', type: 'line', source: 'draft', paint: { 'line-color': '#00ceff', 'line-width': 3, 'line-dasharray': [1.5, 1] } });
   map.addLayer({ id: 'draft-pt', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#00ceff', 'circle-radius': 4, 'circle-stroke-color': '#140058', 'circle-stroke-width': 1 } });
   if (mapillaryToken()) addMapillaryCoverage();
@@ -200,6 +207,7 @@ map.on('load', () => {
     map.setPaintProperty('cable-casing', 'line-opacity', fade(0.55, 0.12));
     refreshMap();
   }).catch(() => { /* sem deck.gl: fica só a linha no chão */ });
+  if ((store.project.extLayers || []).length) drawExtLayers();
   if (allModels().length) drawModels().catch((err) => toast(`Modelos 3D: ${err.message}`, 'error'));
   hideLoading();
   // primeira visita: chega voando até Cubatão, como no Google Earth
@@ -580,6 +588,7 @@ map.on('idle', () => {
 });
 
 let tabTimer = null;
+let tblTimer = null;
 function renderTabSoon() { clearTimeout(tabTimer); tabTimer = setTimeout(renderTab, 180); }
 
 function refreshDraft() {
@@ -592,7 +601,8 @@ function refreshDraft() {
   }
   if (state.tool === 'measure' && state.measure.length) {
     const coords = state.hover ? [...state.measure, state.hover] : state.measure;
-    if (coords.length >= 2) f.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} });
+    if (prefs.measureArea && coords.length >= 3) f.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...coords, coords[0]]] }, properties: {} });
+    if (coords.length >= 2) f.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: prefs.measureArea && coords.length >= 3 ? [...coords, coords[0]] : coords }, properties: {} });
     for (const c of state.measure) f.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: {} });
   }
   map.getSource('draft')?.setData({ type: 'FeatureCollection', features: f });
@@ -612,7 +622,8 @@ store.on((what) => {
   refreshMap(what === 'drag');
   if (what !== 'drag') {
     renderProps();
-    if (prefs.drawerOpen && ['places', 'bom', 'layers'].includes(state.tab)) renderTabSoon();
+    if (prefs.drawerOpen && ['places', 'bom', 'layers', 'analysis'].includes(state.tab)) renderTabSoon();
+    if (!tableEl.hidden) { clearTimeout(tblTimer); tblTimer = setTimeout(renderTable, 200); }
     syncUndo();
   }
   updateStatus();
@@ -698,6 +709,7 @@ map.on('click', (ev) => {
   if (t === 'move') { moveTo(p, ll); return; }
   if (t === 'cable' || t === 'drop') { addDraftPoint(p, ll); return; }
   if (t === 'measure') { state.measure.push(ll); renderBanner(); refreshDraft(); }
+  if (t === 'viab') { setTool('select'); runViability(ll); return; }
   if (t === 'streetview') { const hit = pickAt(p); const e = hit?.type === 'el' ? store.el(hit.id) : null; openStreetView(e ? [e.lng, e.lat] : ll, e?.name); }
 });
 
@@ -744,6 +756,7 @@ map.on('contextmenu', (ev) => {
     '-',
     { label: 'Lançar cabo a partir daqui', icon: 'cable', fn: () => { setTool('cable'); addDraftPoint(ev.point, ll); } },
     { label: 'Medir a partir daqui', icon: 'measure', fn: () => { setTool('measure'); state.measure.push(ll); renderBanner(); refreshDraft(); } },
+    { label: 'Viabilidade aqui (CTOs próximas)', icon: 'target', fn: () => runViability(ll) },
     { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(ll) },
     { label: 'Montar 3D das fotos aqui', icon: 'cube', fn: () => { const d = 0.0035; buildPhoto3D([ll[0] - d, ll[1] - d, ll[0] + d, ll[1] + d]); } },
     '-',
@@ -1035,6 +1048,7 @@ function updateStatus() {
   ];
   if (c) {
     parts.push(h('span', null, `${dms(c.lat, 'S', 'N')}  ${dms(c.lng, 'O', 'L')}`));
+    parts.push(h('span', null, fmtUTM(c.lat, c.lng)));
     const z = prefs.terrain ? map.queryTerrainElevation?.(c) : null;
     if (z != null) parts.push(h('span', null, `alt. ${Math.round(z / (Number(prefs.exaggeration) || 1))} m`));
   }
@@ -1056,6 +1070,11 @@ function renderBanner() {
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Concluir (Esc)'));
     return;
   }
+  if (t === 'viab') {
+    clear(banner, icon('target', 18), h('b', null, 'Viabilidade'), h('span', { class: 'muted' }, 'clique no endereço do cliente'),
+      h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Cancelar (Esc)'));
+    return;
+  }
   if (t === 'move') {
     const el = store.el(state.moveId);
     clear(banner, icon('select', 18), h('b', null, `Mover ${el?.name || ''}`), h('span', { class: 'muted' }, 'clique no novo local (sobre um poste, a caixa se instala nele)'),
@@ -1069,7 +1088,12 @@ function renderBanner() {
   }
   if (t === 'measure') {
     const coords = state.hover ? [...state.measure, state.hover] : state.measure;
-    clear(banner, icon('measure', 18), h('b', null, 'Medir'), h('span', { class: 'pill' }, fmtM(lineLength(coords))), h('span', { class: 'muted' }, 'clique para adicionar pontos'),
+    const area = prefs.measureArea && coords.length >= 3;
+    clear(banner, icon('measure', 18), h('b', null, 'Medir'),
+      select([['0', 'Distância'], ['1', 'Área']], prefs.measureArea ? '1' : '0', (x) => { prefs.measureArea = x === '1'; savePrefs(); renderBanner(); refreshDraft(); }),
+      h('span', { class: 'pill' }, area ? fmtArea(polygonArea(coords)) : fmtM(lineLength(coords))),
+      area ? h('span', { class: 'pill' }, `perímetro ${fmtM(lineLength([...coords, coords[0]]))}`) : null,
+      h('span', { class: 'muted' }, 'clique para adicionar pontos'),
       h('button', { class: 'btn xs', onclick: () => { state.measure = []; renderBanner(); refreshDraft(); } }, 'Limpar'),
       h('button', { class: 'btn xs', onclick: () => setTool('select') }, 'Sair (Esc)'));
     return;
@@ -1268,6 +1292,7 @@ const PANELS = {
   places: ['folder', 'Projetos', 'Projetos'],
   style: ['map', 'Estilo do mapa', 'Estilo'],
   layers: ['layers', 'Camadas e dados', 'Camadas'],
+  analysis: ['target', 'Análises da rede', 'Análises'],
   bom: ['bom', 'Materiais e sinal', 'Materiais'],
   help: ['help', 'Como usar', 'Ajuda'],
   settings: ['settings', 'Configurações', 'Ajustes'],
@@ -1276,7 +1301,9 @@ const railBtn = (id, ic, label, onclick) => h('button', { class: 'rail-btn', dat
   h('span', { class: 'ico-wrap' }, icon(ic, 22)), label);
 document.getElementById('rail-items').append(
   railBtn('search', 'search', 'Pesquisar', () => { searchInp.focus(); searchInp.select(); }),
-  ...['places', 'style', 'layers', 'bom'].map((id) => railBtn(id, PANELS[id][0], PANELS[id][2], () => openTab(id))));
+  ...['places', 'style', 'layers', 'analysis'].map((id) => railBtn(id, PANELS[id][0], PANELS[id][2], () => openTab(id))),
+  railBtn('table', 'list', 'Tabela', () => toggleTable()),
+  railBtn('bom', PANELS.bom[0], PANELS.bom[2], () => openTab('bom')));
 document.getElementById('rail-bottom').append(...['help', 'settings'].map((id) => railBtn(id, PANELS[id][0], PANELS[id][2], () => openTab(id))));
 document.getElementById('panel-close').appendChild(icon('close', 18));
 document.getElementById('panel-close').onclick = () => setDrawer(false);
@@ -1293,7 +1320,7 @@ function openTab(id) {
   setDrawer(true);
 }
 function syncTabs() {
-  for (const b of document.querySelectorAll('.rail-btn[data-panel]')) b.classList.toggle('active', prefs.drawerOpen && b.dataset.panel === state.tab);
+  for (const b of document.querySelectorAll('.rail-btn[data-panel]:not([data-panel=table])')) b.classList.toggle('active', prefs.drawerOpen && b.dataset.panel === state.tab);
   panelTitle.textContent = PANELS[state.tab]?.[1] || '';
 }
 function renderTab() {
@@ -1301,7 +1328,7 @@ function renderTab() {
   if (!prefs.drawerOpen) return;
   syncTabs();
   const st = panelBody.scrollTop;
-  const fn = { places: placesPanel, style: stylePanel, layers: layersPanel, bom: bomTab, help: helpTab, settings: settingsPanel }[state.tab] || placesPanel;
+  const fn = { places: placesPanel, style: stylePanel, layers: layersPanel, analysis: analysisPanel, bom: bomTab, help: helpTab, settings: settingsPanel }[state.tab] || placesPanel;
   clear(panelBody, fn());
   panelBody.scrollTop = st;
 }
@@ -1389,6 +1416,7 @@ function itemMenu(sel, x, y) {
     { label: 'Voar até', icon: 'fly', fn: () => flyToSel(sel) },
     { label: 'Propriedades', icon: 'settings', fn: () => select_(sel) },
     isEl ? { label: 'Mover para… (clique no novo local)', icon: 'select', fn: () => startMove(obj.id) } : null,
+    !isEl ? { label: 'Localizar rompimento neste cabo (OTDR)', icon: 'target', fn: () => { ana.otdrCable = obj.id; openTab('analysis'); if (!prefs.drawerOpen) setDrawer(true); } } : null,
     isEl && ['ceo', 'cto'].includes(obj.kind) ? { label: 'Diagrama de fusões', icon: 'fusion', fn: () => openSplice(obj.id, () => renderProps()) } : null,
     { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(center, obj.name) },
     { label: obj.hidden ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { obj.hidden = !obj.hidden; if (obj.hidden && state.sel?.id === obj.id) state.sel = null; store.changed(); } },
@@ -1492,7 +1520,9 @@ function layersPanel() {
           savePrefs(); drawModels(); renderTab();
         } }, '+ Adicionar modelo'));
     })(),
+    ...extLayersSection(),
     h('h4', null, 'Dados da cidade'),
+    h('button', { class: 'btn block', style: { marginBottom: '8px' }, onclick: importPoints }, '+ Importar postes/pontos (CSV, GeoJSON, Shapefile)'),
     h('div', { class: 'btn-grid' },
       h('button', { class: 'btn', onclick: loadMapillaryPoles }, 'Postes (fotos)'),
       h('button', { class: 'btn', onclick: loadOsmPoles }, 'Postes (OSM)'),
@@ -1825,6 +1855,10 @@ function placesPanel() {
           { label: 'Remover pontos e cabos duplicados', icon: 'trash', fn: dedupeProject },
           { label: 'Colorir caixas pela cor do cabo (PON)', icon: 'cable', fn: colorBoxesFromCables },
           { label: 'Diagnóstico de cores do último KMZ', icon: 'help', fn: () => colorReport() },
+          '-',
+          { label: 'Importar postes/pontos (CSV, GeoJSON, Shapefile)', icon: 'poste', fn: importPoints },
+          { label: 'Exportar imagem do mapa (PNG)', icon: 'map', fn: () => exportMapImage(false) },
+          { label: 'Imprimir / salvar PDF do mapa', icon: 'map', fn: () => exportMapImage(true) },
           { label: 'Atualizar só cores e PON a partir de um KMZ', icon: 'eye', fn: updateColorsFromKml },
           { label: 'Importar KML como referência', icon: 'layers', fn: importReference },
           { label: 'Exportar KML', icon: 'copy', fn: () => exportKml('kml') },
@@ -2216,6 +2250,13 @@ async function runSearch(q) {
     if (r.sel) select_(r.sel);
     searchRes.replaceChildren();
   } }, r.label)));
+  const coord = parseCoordinate(q);
+  if (coord) {
+    local.unshift({ label: `📍 Coordenada ${coord[1].toFixed(6)}, ${coord[0].toFixed(6)} · ${fmtUTM(coord[1], coord[0])}`, center: coord });
+    show([]);
+    setAnaLayer('ana', { type: 'FeatureCollection', features: [ptF(coord)] });
+    return;
+  }
   show([]);
   try {
     const vb = CITY.viewbox.join(',');
@@ -2224,6 +2265,347 @@ async function runSearch(q) {
     const j = await r.json();
     show(j.map((x) => ({ label: x.display_name.replace(/, Região .*$/, ''), center: [Number(x.lon), Number(x.lat)] })));
   } catch { /* sem busca de endereços: fica só a busca local */ }
+}
+
+/* ===================================================== análises (documentação de rede FTTH) ===================================================== */
+
+const ana = { viab: null, otdr: null, report: 'todas', otdrCable: null };
+
+function setAnaLayer(id, fc) { map.getSource(id)?.setData(fc || EMPTY); }
+const ptF = (c, props = {}) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: props });
+const lnF = (a, b, props = {}) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: [a, b] }, properties: props });
+
+// --- viabilidade: CTOs mais próximas do endereço/ponto, com portas livres
+function runViability(point, label = '') {
+  const vis = new Set(visibleProject().elements.map((e) => e.id));
+  const list = viability(store.project, point, { radius: Number(prefs.viabRaio) || 300, visibleIds: vis });
+  const graph = buildGraph(store.project);
+  for (const v of list) v.sinal = powerBudget(store.project, v.cto, graph);
+  ana.viab = { point, label, list };
+  setAnaLayer('ana', { type: 'FeatureCollection', features: [
+    ...list.map((v, i) => lnF(point, [v.cto.lng, v.cto.lat], { cor: v.livres ? (i === 0 ? '#25d366' : '#fbbc04') : '#ff6b5e' })),
+    ptF(point, { kind: 'alvo' }),
+  ] });
+  state.tab = 'analysis'; prefs.drawerTab = 'analysis'; setDrawer(true);
+  const b = bboxOf([point, ...list.slice(0, 4).map((v) => [v.cto.lng, v.cto.lat])]);
+  if (b) map.fitBounds(b, { padding: { top: 120, bottom: 120, left: 480, right: 120 }, maxZoom: 18.5, duration: 800 });
+}
+
+function createDropTo(v) {
+  store.checkpoint();
+  const cli = makeElement('cliente', ana.viab.point);
+  if (ana.viab.label) cli.props.endereco = ana.viab.label;
+  const cable = { id: uid('c'), pid: store.project.activeGroup, name: nextName('cabo'), coords: [[v.cto.lng, v.cto.lat], [...ana.viab.point]], nodes: [v.cto.id, cli.id], props: { ...defaultCableProps('drop'), fibras: 1 } };
+  store.project.cables.push(cable);
+  store.changed();
+  toast(`Drop criado: ${v.cto.name} → cliente (${fmtM(lineLength(cable.coords))} em linha reta). Ajuste o traçado pelos postes se precisar.`, 'info', 8000);
+  runViability(ana.viab.point, ana.viab.label);
+}
+
+// --- localizar rompimento: distância do OTDR a partir de uma ponta do cabo
+function runOtdr(cableId, fromEnd, meters, catenaria, excesso) {
+  const c = store.cable(cableId);
+  if (!c || !(meters > 0)) { toast('Escolha o cabo e informe a distância medida.', 'warn'); return; }
+  const r = locateOnCable(store.project, c, fromEnd ? c.coords.length - 1 : 0, meters, { catenaria: catenaria / 100, excesso: excesso / 100 });
+  const start = fromEnd ? c.coords[c.coords.length - 1] : c.coords[0];
+  ana.otdr = { ...r, cable: c.name, meters, start };
+  setAnaLayer('ana-otdr', { type: 'FeatureCollection', features: [ptF(r.point, { kind: 'rompimento' }), ptF(start, { kind: 'origem' })] });
+  map.flyTo({ center: r.point, zoom: 19, pitch: 55, duration: 1200 });
+  renderTab();
+}
+
+function ctoReport() {
+  const p = store.project;
+  const rows = p.elements.filter((e) => e.kind === 'cto').map((e) => {
+    const u = ctoUsage(p, e);
+    return { e, usadas: u.usadas, total: u.total, pct: u.total ? u.usadas / u.total : 0, projeto: store.group(e.pid)?.name || '' };
+  });
+  const f = { todas: () => true, lotadas: (r) => r.total && r.usadas >= r.total, quase: (r) => r.pct >= 0.8 && r.usadas < r.total, vazias: (r) => r.usadas === 0 }[ana.report] || (() => true);
+  return rows.filter(f).sort((a, b) => b.pct - a.pct || a.e.name.localeCompare(b.e.name, 'pt-BR', { numeric: true }));
+}
+
+function analysisPanel() {
+  const p = store.project;
+  const v = ana.viab;
+  const cables = [...p.cables].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+  if (!ana.otdrCable && state.sel?.type === 'cable') ana.otdrCable = state.sel.id;
+  const cab = store.cable(ana.otdrCable) || cables[0];
+  const endName = (i) => { const n = cab?.nodes[i]; return (n && store.el(n)?.name) || (i === 0 ? 'início do cabo' : 'fim do cabo'); };
+  const metros = h('input', { type: 'number', min: 0, step: 1, placeholder: 'ex.: 1250', value: ana.otdr?.meters || '' });
+  const cat = h('input', { type: 'number', min: 0, max: 10, step: 0.5, value: prefs.otdrCat ?? 3 });
+  const exc = h('input', { type: 'number', min: 0, max: 10, step: 0.5, value: prefs.otdrExc ?? 0 });
+  const fromSel = select([[0, `a partir de ${endName(0)}`], [1, `a partir de ${endName((cab?.coords.length || 1) - 1)}`]], prefs.otdrFrom || 0, (x) => { prefs.otdrFrom = Number(x); });
+  const report = ctoReport();
+  return [
+    h('h4', null, 'Viabilidade de atendimento'),
+    h('div', { class: 'hint' },
+      h('p', null, 'Pesquise o endereço do cliente ou clique no mapa: aparecem as CTOs mais próximas com portas livres, a distância e o drop estimado.'),
+      h('div', { class: 'row' },
+        h('button', { class: `btn ${state.tool === 'viab' ? 'active' : 'primary'}`, onclick: () => setTool(state.tool === 'viab' ? 'select' : 'viab') }, icon('target', 16), state.tool === 'viab' ? 'Clique no mapa…' : 'Analisar um ponto'),
+        h('label', { class: 'row', style: { gap: '6px' } }, 'raio', h('input', { type: 'number', min: 50, max: 2000, step: 50, value: prefs.viabRaio || 300, style: 'width:80px', onchange: (e) => { prefs.viabRaio = Number(e.target.value); savePrefs(); } }), 'm'))),
+    v ? h('div', { style: { marginTop: '10px' } },
+      h('p', { class: 'muted', style: { margin: '0 0 6px' } }, v.label || `${v.point[1].toFixed(6)}, ${v.point[0].toFixed(6)}`),
+      v.list.length ? h('table', null, h('thead', null, h('tr', null, h('th', null, 'CTO'), h('th', null, 'Livres'), h('th', null, 'Drop'), h('th', null, ''))),
+        h('tbody', null, v.list.map((x) => h('tr', { style: { cursor: 'pointer' }, onclick: () => { select_({ type: 'el', id: x.cto.id }); } },
+          h('td', null, h('b', null, x.cto.name), h('br'), h('small', { class: 'muted' }, `${fmtM(x.dist)} · ${x.cto.props.pon ? `PON ${x.cto.props.pon} · ` : ''}${x.sinal ? `${x.sinal.rx.toFixed(1)} dBm` : 'sem POP'}`)),
+          h('td', null, h('span', { class: `badge ${x.livres ? 'ok' : 'bad'}` }, `${x.livres}/${x.total}`)),
+          h('td', { class: 'num' }, `~${x.drop} m`),
+          h('td', null, x.livres ? h('button', { class: 'btn xs', onclick: (e) => { e.stopPropagation(); createDropTo(x); } }, '+ drop') : null))))) : h('p', { class: 'muted' }, 'Nenhuma CTO no raio informado.'),
+      h('button', { class: 'btn xs', style: { marginTop: '6px' }, onclick: () => { ana.viab = null; setAnaLayer('ana'); renderTab(); } }, 'Limpar')) : null,
+
+    h('h4', null, 'Localizar rompimento (OTDR)'),
+    cables.length ? h('div', { class: 'hint' },
+      field('Cabo', select(cables.map((c) => [c.id, `${c.name} · ${c.props.fibras} FO`]), cab?.id, (x) => { ana.otdrCable = x; renderTab(); })),
+      field('Ponta onde o OTDR foi ligado', fromSel),
+      field('Distância medida no OTDR (m)', metros),
+      h('div', { class: 'grid2' }, field('Catenária aéreo (%)', cat), field('Excesso da fibra (%)', exc)),
+      h('button', { class: 'btn primary block', onclick: () => {
+        prefs.otdrCat = Number(cat.value); prefs.otdrExc = Number(exc.value); savePrefs();
+        runOtdr(cab.id, Number(fromSel.value) === 1, Number(metros.value), Number(cat.value), Number(exc.value));
+      } }, icon('target', 16), 'Localizar no mapa'),
+      ana.otdr ? h('div', { style: { marginTop: '10px' } },
+        ana.otdr.remaining > 0
+          ? h('p', null, h('b', null, `A medição passa ${fmtM(ana.otdr.remaining)} do fim do cabo ${ana.otdr.cable}.`), ' Continue no cabo seguinte com essa distância restante.')
+          : h('p', null, h('b', null, 'Ponto provável: '), `${fmtM(ana.otdr.along)} de traçado a partir da ponta`, ana.otdr.inReserve ? ` (dentro da reserva técnica ${ana.otdr.inReserve})` : '', '.'),
+        h('p', { class: 'muted' }, `${ana.otdr.point[1].toFixed(6)}, ${ana.otdr.point[0].toFixed(6)} · ${fmtUTM(ana.otdr.point[1], ana.otdr.point[0])}`),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn xs', onclick: () => openStreetView(ana.otdr.point, 'Rompimento provável') }, 'Foto da rua'),
+          h('button', { class: 'btn xs', onclick: () => copyText(`${ana.otdr.point[1].toFixed(6)}, ${ana.otdr.point[0].toFixed(6)}`) }, 'Copiar coordenada'),
+          h('button', { class: 'btn xs', onclick: () => { ana.otdr = null; setAnaLayer('ana-otdr'); renderTab(); } }, 'Limpar'))) : null,
+      h('p', { class: 'muted', style: { marginTop: '8px', fontSize: '12px' } }, 'A fibra é mais longa que o traçado: o cálculo soma a catenária dos cabos aéreos, o excesso da fibra no tubo e as reservas técnicas do caminho.'))
+      : h('p', { class: 'muted' }, 'Nenhum cabo no projeto.'),
+
+    h('h4', null, `Ocupação das CTOs (${report.length})`),
+    h('div', { class: 'row', style: { marginBottom: '8px' } },
+      select([['todas', 'Todas'], ['lotadas', 'Lotadas'], ['quase', '80% ou mais'], ['vazias', 'Sem clientes']], ana.report, (x) => { ana.report = x; renderTab(); }),
+      h('button', { class: 'btn xs', onclick: () => {
+        const q = (x) => `"${String(x).replace(/"/g, '""')}"`;
+        const csv = ['CTO;Projeto;PON;Portas;Usadas;Livres;Ocupação;Latitude;Longitude', ...report.map((r) => [q(r.e.name), q(r.projeto), q(r.e.props.pon || ''), r.total, r.usadas, Math.max(0, r.total - r.usadas), `${Math.round(r.pct * 100)}%`, r.e.lat.toFixed(6), r.e.lng.toFixed(6)].join(';'))].join('\r\n');
+        download('ocupacao-ctos.csv', '﻿' + csv, 'text/csv');
+      } }, 'Exportar CSV')),
+    report.length ? h('table', null, h('tbody', null, report.slice(0, 400).map((r) => h('tr', { style: { cursor: 'pointer' }, onclick: () => { select_({ type: 'el', id: r.e.id }); flyToSel({ type: 'el', id: r.e.id }); } },
+      h('td', null, r.e.name, h('div', { class: 'occ' }, h('i', { style: `width:${Math.min(100, Math.round(r.pct * 100))}%;background:${r.pct >= 1 ? 'var(--bad)' : r.pct >= 0.8 ? 'var(--warn)' : 'var(--ok)'}` }))),
+      h('td', { class: 'num' }, `${r.usadas}/${r.total}`))))) : h('p', { class: 'muted' }, 'Nenhuma CTO nesse filtro.'),
+  ];
+}
+
+/* ===================================================== tabela de atributos (como no QGIS) ===================================================== */
+
+const tbl = { tab: 'el', q: '', kind: '', sort: 'name', dir: 1, limit: 300 };
+const tableEl = document.getElementById('attr');
+function toggleTable(open = tableEl.hidden) {
+  tableEl.hidden = !open;
+  document.body.classList.toggle('table-open', open);
+  for (const b of document.querySelectorAll('.rail-btn[data-panel=table]')) b.classList.toggle('active', open);
+  if (open) renderTable();
+}
+function renderTable() {
+  if (tableEl.hidden) return;
+  const p = store.project;
+  const q = tbl.q.trim().toLowerCase();
+  const grp = (x) => store.group(x.pid)?.name || '';
+  let rows, cols;
+  if (tbl.tab === 'el') {
+    cols = [['name', 'Nome', (e) => e.name, 'name'], ['kind', 'Tipo', (e) => KINDS[e.kind]?.short], ['grupo', 'Projeto', grp], ['pon', 'PON', (e) => e.props.pon || '', 'pon'],
+      ['portas', 'Portas', (e) => (e.kind === 'cto' ? `${ctoUsage(p, e).usadas}/${e.props.portas}` : '')], ['numero', 'Nº poste', (e) => e.props.numero || '', 'numero'],
+      ['lat', 'Latitude', (e) => e.lat.toFixed(6)], ['lng', 'Longitude', (e) => e.lng.toFixed(6)], ['obs', 'Observações', (e) => e.props.obs || '', 'obs']];
+    rows = p.elements.filter((e) => (!tbl.kind || e.kind === tbl.kind) && (!q || `${e.name} ${e.props.pon || ''} ${e.props.numero || ''} ${e.props.obs || ''}`.toLowerCase().includes(q)));
+  } else {
+    cols = [['name', 'Nome', (c) => c.name, 'name'], ['tipo', 'Tipo', (c) => CABLE_TYPES[c.props.tipo]?.label], ['grupo', 'Projeto', grp], ['fibras', 'Fibras', (c) => c.props.fibras],
+      ['lanc', 'Lançamento', (c) => (c.props.lancamento === 'subterraneo' ? 'Subterrâneo' : 'Aéreo')], ['len', 'Comprimento (m)', (c) => Math.round(cableLength(p, c).total)], ['modelo', 'Modelo', (c) => c.props.modelo || '', 'modelo'], ['obs', 'Observações', (c) => c.props.obs || '', 'obs']];
+    rows = p.cables.filter((c) => (!tbl.kind || c.props.tipo === tbl.kind) && (!q || `${c.name} ${c.props.modelo || ''} ${c.props.obs || ''}`.toLowerCase().includes(q)));
+  }
+  const col = cols.find((c) => c[0] === tbl.sort) || cols[0];
+  rows.sort((a, b) => String(col[2](a) ?? '').localeCompare(String(col[2](b) ?? ''), 'pt-BR', { numeric: true }) * tbl.dir);
+  const editable = (obj, key, val) => {
+    const inp = h('input', { value: val ?? '', class: 'cell' });
+    inp.addEventListener('change', () => { store.checkpoint(); if (key === 'name') obj.name = inp.value; else obj.props[key] = inp.value; store.changed('props'); });
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    return inp;
+  };
+  const exportCsv = () => {
+    const qq = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+    download(tbl.tab === 'el' ? 'elementos.csv' : 'cabos.csv', '﻿' + [cols.map((c) => qq(c[1])).join(';'), ...rows.map((r) => cols.map((c) => qq(c[2](r))).join(';'))].join('\r\n'), 'text/csv');
+  };
+  const kinds = tbl.tab === 'el' ? KIND_ORDER.map((k) => [k, KINDS[k].label]) : Object.entries(CABLE_TYPES).map(([k, d]) => [k, d.label]);
+  const search = h('input', { type: 'search', placeholder: 'Filtrar…', value: tbl.q, oninput: (e) => { tbl.q = e.target.value; const pos = e.target.selectionStart; renderTable(); const n = tableEl.querySelector('.attr-head input[type=search]'); n.focus(); n.setSelectionRange(pos, pos); } });
+  clear(tableEl,
+    h('div', { class: 'attr-head' },
+      h('div', { class: 'seg2' },
+        h('button', { class: tbl.tab === 'el' ? 'active' : '', onclick: () => { tbl.tab = 'el'; tbl.kind = ''; renderTable(); } }, `Elementos (${p.elements.length})`),
+        h('button', { class: tbl.tab === 'cab' ? 'active' : '', onclick: () => { tbl.tab = 'cab'; tbl.kind = ''; renderTable(); } }, `Cabos (${p.cables.length})`)),
+      select([['', 'Todos os tipos'], ...kinds], tbl.kind, (x) => { tbl.kind = x; renderTable(); }),
+      search,
+      h('span', { class: 'muted' }, `${rows.length} linhas`),
+      h('span', { style: { flex: 1 } }),
+      h('button', { class: 'btn xs', onclick: exportCsv }, 'Exportar CSV'),
+      h('button', { class: 'icon-btn sm', title: 'Fechar tabela', onclick: () => toggleTable(false) }, icon('close', 16))),
+    h('div', { class: 'attr-body' }, h('table', null,
+      h('thead', null, h('tr', null, cols.map((c) => h('th', { onclick: () => { tbl.dir = tbl.sort === c[0] ? -tbl.dir : 1; tbl.sort = c[0]; renderTable(); } }, c[1], tbl.sort === c[0] ? (tbl.dir > 0 ? ' ▲' : ' ▼') : '')))),
+      h('tbody', null, rows.slice(0, tbl.limit).map((r) => h('tr', { class: state.sel?.id === r.id ? 'sel' : '', onclick: () => { const s = { type: tbl.tab === 'el' ? 'el' : 'cable', id: r.id }; select_(s); flyToSel(s); } },
+        cols.map((c) => h('td', null, c[3] ? editable(r, c[3], c[2](r)) : c[2](r))))))),
+      rows.length > tbl.limit ? h('button', { class: 'btn xs', style: { margin: '8px' }, onclick: () => { tbl.limit += 500; renderTable(); } }, `mostrar mais (${rows.length - tbl.limit})`) : null));
+}
+
+/* ===================================================== camadas externas WMS / XYZ (como no QGIS) ===================================================== */
+
+function extTiles(l) {
+  if (l.type === 'wms') {
+    const sep = l.url.includes('?') ? '&' : '?';
+    return `${l.url}${sep}SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=${encodeURIComponent(l.layers || '')}&STYLES=&FORMAT=image/png&TRANSPARENT=true&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}`;
+  }
+  return l.url;
+}
+function drawExtLayers() {
+  const list = store.project.extLayers || [];
+  for (const l of map.getStyle().layers.filter((x) => x.id.startsWith('ext-'))) { map.removeLayer(l.id); }
+  for (const id of Object.keys(map.getStyle().sources).filter((x) => x.startsWith('ext-'))) map.removeSource(id);
+  for (const l of list) {
+    map.addSource(`ext-${l.id}`, { type: 'raster', tiles: [extTiles(l)], tileSize: 256, maxzoom: 20, attribution: l.name });
+    map.addLayer({ id: `ext-${l.id}`, type: 'raster', source: `ext-${l.id}`, layout: { visibility: l.visible === false ? 'none' : 'visible' }, paint: { 'raster-opacity': l.opacity ?? 0.8 } }, 'refs-fill');
+  }
+}
+function extLayersSection() {
+  const p = store.project;
+  const name = h('input', { type: 'text', placeholder: 'ex.: Planta cadastral da prefeitura' });
+  const url = h('input', { type: 'text', placeholder: 'https://servidor/wms  ou  https://…/{z}/{x}/{y}.png' });
+  const layers = h('input', { type: 'text', placeholder: 'nome da camada (só WMS)' });
+  let type = 'xyz';
+  return [
+    h('h4', null, `Camadas externas WMS / XYZ (${(p.extLayers || []).length})`),
+    ...(p.extLayers || []).map((l) => h('div', { class: 'hint', style: { marginBottom: '6px' } },
+      h('div', { class: 'row' }, check(h('span', { style: { flex: 1 } }, l.name), l.visible !== false, (on) => { l.visible = on; map.setLayoutProperty(`ext-${l.id}`, 'visibility', on ? 'visible' : 'none'); store.changed(); }),
+        h('button', { class: 'btn xs', title: 'Remover', onclick: () => { store.checkpoint(); p.extLayers = p.extLayers.filter((x) => x !== l); drawExtLayers(); store.changed(); } }, '✕')),
+      field('Opacidade', h('input', { type: 'range', min: 0.1, max: 1, step: 0.05, value: l.opacity ?? 0.8, oninput: (e) => { l.opacity = Number(e.target.value); map.setPaintProperty(`ext-${l.id}`, 'raster-opacity', l.opacity); }, onchange: () => store.changed() })))),
+    h('details', null, h('summary', { class: 'muted' }, '+ Adicionar camada externa'),
+      h('div', { style: { marginTop: '8px' } },
+        field('Tipo', select([['xyz', 'XYZ / TMS (…/{z}/{x}/{y}.png)'], ['wms', 'WMS']], type, (v2) => { type = v2; })),
+        field('Nome', name), field('Endereço', url), field('Camada (WMS)', layers),
+        h('button', { class: 'btn primary', onclick: () => {
+          const u = url.value.trim();
+          if (!/^https:\/\//i.test(u)) { toast('Use um endereço https://', 'warn'); return; }
+          if (type === 'xyz' && !/\{z\}/.test(u)) { toast('O endereço XYZ precisa ter {z}, {x} e {y}.', 'warn'); return; }
+          store.checkpoint();
+          p.extLayers = [...(p.extLayers || []), { id: uid('w'), name: name.value.trim() || u.split('/')[2], type, url: u, layers: layers.value.trim(), opacity: 0.8, visible: true }];
+          drawExtLayers(); store.changed(); renderTab();
+        } }, 'Adicionar'))),
+  ];
+}
+
+/* ===================================================== importar pontos (CSV / GeoJSON / Shapefile) ===================================================== */
+
+async function importPoints() {
+  const file = await pickFile('.csv,.txt,.geojson,.json,.zip,.shp');
+  if (!file) return;
+  let feats = [], skipped = 0;
+  try {
+    if (/\.(zip|shp)$/i.test(file.name)) feats = await readShapefile(file);
+    else if (/\.(geo)?json$/i.test(file.name)) { const j = JSON.parse(await file.text()); feats = j.type === 'Feature' ? [j] : j.features || []; }
+    else { const r = csvToFeatures(await file.text()); feats = r.features; skipped = r.skipped; }
+  } catch (err) { toast(`Não foi possível ler o arquivo: ${err.message}`, 'error', 8000); return; }
+  const pts = feats.filter((f) => f.geometry?.type === 'Point' || f.geometry?.type === 'MultiPoint')
+    .flatMap((f) => (f.geometry.type === 'Point' ? [f.geometry.coordinates] : f.geometry.coordinates).map((c) => ({ c, props: f.properties || {} })));
+  const lines = feats.filter((f) => /LineString/.test(f.geometry?.type || ''));
+  if (!pts.length && !lines.length) { toast('Nenhum ponto ou linha encontrado no arquivo (para CSV: colunas latitude/longitude ou este/norte em UTM).', 'warn', 8000); return; }
+  let kind = 'poste', dest = 'novo';
+  const b = bboxOf(pts.map((x) => x.c).concat(lines.flatMap((l) => l.geometry.type === 'LineString' ? l.geometry.coordinates : l.geometry.coordinates.flat())));
+  const m = modal(`Importar ${file.name}`, h('div', null,
+    h('p', null, `${pts.length} pontos${lines.length ? ` e ${lines.length} linhas` : ''} encontrados${skipped ? ` (${skipped} linhas sem coordenada ignoradas)` : ''}.`),
+    pts.length ? field('Os pontos são', select(KIND_ORDER.map((k) => [k, KINDS[k].label]), kind, (x) => { kind = x; })) : null,
+    lines.length ? h('p', { class: 'muted' }, 'As linhas entram como cabos de distribuição (ajuste depois).') : null,
+    field('Colocar em', select([['novo', `Novo projeto "${file.name.replace(/\.[a-z]+$/i, '')}"`], ['ativo', `Projeto ativo (${store.active.name})`]], dest, (x) => { dest = x; })),
+    h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Postes a menos de 1,5 m de um poste existente não são duplicados. O nome vem das colunas nome/número/plaqueta/id; as demais colunas ficam guardadas nos dados do item.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => {
+      m.close();
+      store.checkpoint();
+      const p = store.project;
+      let gid = p.activeGroup;
+      if (dest === 'novo') { const g = store.addGroup(file.name.replace(/\.[a-z]+$/i, '')); gid = g.id; p.activeGroup = gid; }
+      const same = p.elements.filter((e) => e.kind === kind);
+      let n = 0, dup = 0;
+      for (const { c, props } of pts) {
+        if (!isFinite(c[0]) || !isFinite(c[1])) continue;
+        if (same.some((e) => dist([e.lng, e.lat], c) < 1.5)) { dup++; continue; }
+        const e = makeElement(kind, [c[0], c[1]]);
+        e.pid = gid;
+        const nm = featureName(props);
+        if (nm) { e.name = nm; if (kind === 'poste') e.props.numero = nm; }
+        e.props.kml = Object.fromEntries(Object.entries(props).filter(([, v]) => v !== '' && v != null).slice(0, 30).map(([k, v]) => [k, String(v)]));
+        same.push(e); n++;
+      }
+      for (const f of lines) {
+        const parts = f.geometry.type === 'LineString' ? [f.geometry.coordinates] : f.geometry.coordinates;
+        for (const coords of parts) {
+          const cc = coords.map((x) => [x[0], x[1]]);
+          if (cc.length < 2) continue;
+          p.cables.push({ id: uid('c'), pid: gid, name: featureName(f.properties) || nextName('cabo'), coords: cc, nodes: cc.map(() => null), props: { ...defaultCableProps('distribuicao') } });
+        }
+      }
+      snapCables(p.cables.filter((c) => c.pid === gid), p.elements, 3);
+      store.changed();
+      if (b) map.fitBounds(b, { padding: 80, maxZoom: 18 });
+      toast(`${n} ${n === 1 ? 'item importado' : 'itens importados'} como ${KINDS[kind].label}${dup ? ` (${dup} já existiam e foram ignorados)` : ''}${lines.length ? `, ${lines.length} linhas como cabos` : ''}.`, 'info', 8000);
+    } }, 'Importar'))));
+}
+
+/* ===================================================== imagem do mapa / impressão ===================================================== */
+
+async function mapSnapshot() {
+  return new Promise((resolve) => {
+    map.once('render', () => resolve(map.getCanvas().toDataURL('image/png')));
+    map.triggerRepaint();
+  });
+}
+async function exportMapImage(print = false) {
+  const shot = await mapSnapshot();
+  const img = await new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = shot; });
+  const logo = await new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = 'brand/logo-updown.png'; });
+  const W = img.width, top = 70, bottom = 64, c = document.createElement('canvas');
+  c.width = W; c.height = img.height + top + bottom;
+  const g = c.getContext('2d');
+  g.fillStyle = '#140058'; g.fillRect(0, 0, W, top);
+  if (logo) g.drawImage(logo, 20, 17, (36 * logo.width) / logo.height, 36);
+  g.fillStyle = '#fff'; g.font = '700 22px system-ui, sans-serif'; g.textBaseline = 'middle';
+  const names = store.project.groups.filter((x) => x.visible !== false).map((x) => x.name).join(' · ');
+  g.fillText(names || 'Projeto FTTH', 200, top / 2 - 8);
+  g.font = '14px system-ui, sans-serif'; g.fillStyle = '#a9a3d9';
+  const ctr = map.getCenter();
+  g.fillText(`${new Date().toLocaleString('pt-BR')} · ${fmtUTM(ctr.lat, ctr.lng)} · ${ctr.lat.toFixed(5)}, ${ctr.lng.toFixed(5)}`, 200, top / 2 + 14);
+  g.drawImage(img, 0, top);
+  // norte
+  g.save(); g.translate(W - 50, top + 50); g.rotate((-map.getBearing() * Math.PI) / 180);
+  g.fillStyle = 'rgba(20,0,88,.85)'; g.beginPath(); g.arc(0, 0, 24, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#ff5a4e'; g.beginPath(); g.moveTo(0, -18); g.lineTo(7, 2); g.lineTo(-7, 2); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.moveTo(0, 18); g.lineTo(7, -2); g.lineTo(-7, -2); g.fill();
+  g.restore();
+  // rodapé: legenda + escala
+  g.fillStyle = '#140058'; g.fillRect(0, top + img.height, W, bottom);
+  let x = 20; const y = top + img.height + bottom / 2;
+  g.font = '13px system-ui, sans-serif'; g.textBaseline = 'middle';
+  const vp = visibleProject();
+  for (const k of KIND_ORDER) {
+    const n = vp.elements.filter((e) => e.kind === k).length;
+    if (!n) continue;
+    g.fillStyle = KINDS[k].color; g.beginPath(); g.arc(x + 6, y, 6, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff'; const t = `${KINDS[k].short} (${n})`; g.fillText(t, x + 16, y); x += g.measureText(t).width + 34;
+  }
+  for (const [k, d] of Object.entries(CABLE_TYPES)) {
+    const n = vp.cables.filter((cc) => cc.props.tipo === k).length;
+    if (!n) continue;
+    g.strokeStyle = d.color; g.lineWidth = 4; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 18, y); g.stroke();
+    g.fillStyle = '#fff'; const t = `${d.label.split(' ')[0]} (${n})`; g.fillText(t, x + 24, y); x += g.measureText(t).width + 40;
+  }
+  const mpp = (40075016.686 * Math.cos((ctr.lat * Math.PI) / 180)) / (512 * 2 ** map.getZoom()) / (img.width / map.getCanvas().clientWidth);
+  const nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((m) => m / mpp > 90) || 5000;
+  const px = nice / mpp;
+  g.fillStyle = '#fff'; g.fillRect(W - 30 - px, y + 6, px, 4);
+  g.textAlign = 'right'; g.fillText(fmtM(nice), W - 30, y - 8); g.textAlign = 'left';
+  if (map.getPitch() > 5) { g.fillStyle = '#fbbc04'; g.font = '12px system-ui'; g.fillText('vista inclinada: escala aproximada', W - 30 - px - 220, y + 8); }
+  const url = c.toDataURL('image/png');
+  if (!print) { const blob = await new Promise((r) => c.toBlob(r, 'image/png')); download(`mapa-${slug(names || 'projeto')}.png`, blob); return; }
+  const area = document.getElementById('print-area');
+  clear(area, h('img', { src: url, alt: 'Mapa' }));
+  setTimeout(() => window.print(), 200);
 }
 
 /* --------------------------------------------- controles de navegação (canto inferior direito, como o Google Earth) --------------------------------------------- */
