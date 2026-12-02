@@ -6,6 +6,7 @@ import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsag
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
+import { openPop } from './pop.js';
 import { nearestOnLine, fmtUTM, parseCoordinate, polygonArea, fmtArea, locateOnCable, viability, csvToFeatures, featureName, readShapefile } from './tools.js';
 import { BUILTIN, MINI3D, DEFAULT_KIND_ICON, iconIdFor, parseKey, syncIconCanvas, iconCanvas, iconPreview, toImageData, badgeCanvas, isAsyncIcon, readIconFile, anchorOf } from './icons.js';
 import { h, clear, toast, modal, download, pickFile, field, select, icon } from './ui.js';
@@ -1300,7 +1301,12 @@ function renderElementProps(e) {
       toast(`Cor aplicada a ${samePon.length} elementos da PON ${P.pon}.`);
     } }, `Aplicar esta cor às outras ${samePon.length} caixas da PON ${P.pon}`) : null);
   }
-  if (e.kind === 'pop') parts.push(h('div', { class: 'grid2' }, field('OLT', bindInput(P, 'olt')), field('PON / slot', bindInput(P, 'pon'))), field('Potência Tx (dBm)', bindInput(P, 'potenciaTx', { type: 'number', num: true })), field('Endereço', bindInput(P, 'endereco')));
+  if (e.kind === 'pop') {
+    parts.push(
+      h('button', { class: 'btn primary block', style: { marginBottom: '12px' }, onclick: () => openPop(e.id, () => renderProps()) }, icon('pop', 17),
+        `Equipamentos e conexões (${(P.equip || []).length} equip. · ${(P.conexoes || []).length} conexões)`),
+      h('div', { class: 'grid2' }, field('OLT', bindInput(P, 'olt')), field('PON / slot', bindInput(P, 'pon'))), field('Potência Tx (dBm)', bindInput(P, 'potenciaTx', { type: 'number', num: true })), field('Endereço', bindInput(P, 'endereco')));
+  }
   if (e.kind === 'cto') {
     const u = ctoUsage(store.project, e);
     parts.push(h('div', { class: 'grid2' }, field('Modelo', bindInput(P, 'modelo')), field('Portas', bindSelect(P, 'portas', [8, 16, 24, 32], { num: true }))),
@@ -1567,6 +1573,7 @@ function itemMenu(sel, x, y) {
     !isEl ? { label: 'Localizar rompimento neste cabo (OTDR)', icon: 'target', fn: () => { ana.otdrCable = obj.id; openTab('analysis'); if (!prefs.drawerOpen) setDrawer(true); } } : null,
     isEl && BOXES.includes(obj.kind) ? { label: 'Conectar cabos a esta caixa…', icon: 'link', fn: () => startConnect({ box: obj }) } : null,
     !isEl ? { label: 'Conectar este cabo a uma caixa…', icon: 'link', fn: () => startConnect({ cable: obj }) } : null,
+    isEl && obj.kind === 'pop' ? { label: 'Equipamentos e conexões do POP', icon: 'pop', fn: () => openPop(obj.id, () => renderProps()) } : null,
     isEl && ['ceo', 'cto'].includes(obj.kind) ? { label: 'Diagrama de fusões', icon: 'fusion', fn: () => openSplice(obj.id, () => renderProps()) } : null,
     { label: 'Foto da rua aqui', icon: 'streetview', fn: () => openStreetView(center, obj.name) },
     { label: obj.hidden ? 'Mostrar no mapa' : 'Ocultar do mapa', icon: 'eye', fn: () => { obj.hidden = !obj.hidden; if (obj.hidden && state.sel?.id === obj.id) state.sel = null; store.changed(); } },

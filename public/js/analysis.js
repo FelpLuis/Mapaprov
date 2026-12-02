@@ -1,6 +1,7 @@
 // Cálculos de projeto: metragem, orçamento óptico e lista de materiais
 import { CABLE_TYPES, KINDS, LOSS, SPLITTER_LOSS } from './config.js';
 import { dist, lineLength } from './geo.js';
+import { popMaterials, CONN } from './pop.js';
 
 // metragem de lançamento = traçado + reserva do cabo + reservas técnicas no caminho + 3% de catenária (aéreo)
 export function cableLength(project, c) {
@@ -115,7 +116,11 @@ export function materials(project) {
   for (const [t, n] of Object.entries(spl)) push('Splitters', `Splitter PLC ${t}`, n, 'un');
 
   let fus = 0;
-  for (const e of project.elements) fus += (e.props.fusoes || []).length;
+  for (const e of project.elements) fus += (e.props.fusoes || []).length + (e.props.conexoes || []).filter((c) => c[2] === 'fusao').length;
+  // equipamentos e ligações dentro dos POPs
+  const pm = popMaterials(project);
+  for (const [k, n] of Object.entries(pm.eq)) push('Equipamentos (POP)', k, n, 'un');
+  for (const [k, n] of Object.entries(pm.cx)) push('Equipamentos (POP)', CONN[k]?.label || k, n, 'un');
   push('Serviços', 'Fusões ópticas (diagramadas)', fus, 'un');
 
   const cab = {};

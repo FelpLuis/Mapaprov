@@ -129,6 +129,11 @@ A pasta `public/modelos/` fica fora do git.
   ainda estão soltos (*ligar*); cada cabo ligado tem *desligar*. Em lote: *Projetos → … → Ligar às caixas os cabos que
   passam a até 5 m*. No diagrama de fusões: *Entrada SPL* (fibra do cabo → entrada do splitter) e *Drops → saídas do SPL*
   (anota a porta no cliente).
+- **Equipamentos e conexões do POP**: no painel do POP (ou botão direito), adicione **OLT** (placas × PONs + uplinks),
+  **DIO** (traseira/frente), **switch**, **roteador**, **splitter**, **conversor de mídia** e outros. Clique numa porta e
+  depois na outra para conectar: fibra do cabo externo → DIO = **fusão**; portas ópticas = **cordão óptico**; ethernet =
+  **cabo de rede**; também **DAC/AOC**. Clique numa porta ligada para ver o **caminho completo** (ex.: OLT PON 1 → cordão →
+  DIO frente 1 ↔ traseira 1 → fusão → cabo F1). Equipamentos e cordões entram na lista de materiais.
 - **Mover itens**: com *Selecionar* (V), arraste qualquer pino, caixa ou poste (os cabos acompanham). Solta uma
   CTO/CEO/reserva em cima de um poste e ela se instala nele. `Esc` durante o arrasto cancela. Também há
   *botão direito → Mover para…*.
