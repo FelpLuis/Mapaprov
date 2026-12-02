@@ -2,7 +2,7 @@
 import { CITY, SOURCES, KINDS, KIND_ORDER, CABLE_TYPES, FIBER_COUNTS, SPLITTERS, defaultProps, defaultCableProps, LOSS } from './config.js';
 import { dist, fmtM, lineLength, bboxOf } from './geo.js';
 import { store, uid, emptyProject, removeDuplicates } from './store.js';
-import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage, elColor, cablePaths3D } from './render.js';
+import { buildPoints, buildCableLines, build3D, buildHandles, buildRefs, ctoUsage, elColor, cablePaths3D, cableColor } from './render.js';
 import { readKmlFile, readKmlArchive, resolveIconColors, inferColorsFromCables, parseKml, snapCables, toKml, toKmz, toGeoJSON } from './kml.js';
 import { cableLength, powerBudget, materials, materialsCsv, buildGraph } from './analysis.js';
 import { openSplice } from './splice.js';
@@ -883,6 +883,14 @@ function moveTo(point, ll) {
   select_({ type: 'el', id: el.id });
 }
 
+// ícone de cabo pintado na cor REAL do cabo (a do KMZ/escolhida; senão a do tipo)
+function cableIcon(c, size = 18) {
+  const ic = icon('cable', size);
+  ic.style.color = cableColor(c);
+  ic.style.strokeWidth = '2.6';
+  return ic;
+}
+
 function copyText(t) {
   navigator.clipboard?.writeText(t).then(() => toast(`Copiado: ${t}`), () => toast(t));
 }
@@ -1259,7 +1267,7 @@ function renderProps() {
     renderElementProps(e);
   } else {
     const c = store.cable(s.id);
-    propsDot.style.background = CABLE_TYPES[c?.props.tipo]?.color || '#fff';
+    propsDot.style.background = c ? cableColor(c) : '#fff';
     renderCableProps(c);
   }
 }
@@ -1331,18 +1339,19 @@ function renderElementProps(e) {
       .map((c) => ({ c, d: nearestOnLine(c.coords, [e.lng, e.lat]).dist })).filter((x) => x.d <= 30).sort((a2, b2) => a2.d - b2.d).slice(0, 6);
     parts.push(h('h4', null, `Cabos conectados (${cables.length})`),
       ...cables.map((c) => h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '4px' } },
-        h('button', { class: 'list-item', style: { flex: 1, minWidth: 0 }, onclick: () => select_({ type: 'cable', id: c.id }) }, h('span', { class: 'swatch', style: { background: CABLE_TYPES[c.props.tipo]?.color } }), c.name, h('small', null, `${c.props.fibras} FO`)),
+        h('button', { class: 'list-item', style: { flex: 1, minWidth: 0 }, onclick: () => select_({ type: 'cable', id: c.id }) }, cableIcon(c), c.name, h('small', null, `${c.props.fibras} FO`)),
         h('button', { class: 'btn xs', title: 'Desligar este cabo da caixa (o traçado fica)', onclick: () => disconnectCable(c, e) }, 'desligar'))),
       h('button', { class: 'btn block', style: { margin: '6px 0' }, onclick: () => startConnect({ box: e }) }, icon('link', 16), 'Conectar cabo (clique no cabo no mapa)'),
       near.length ? h('div', { class: 'hint', style: { padding: '8px 10px' } },
         h('p', { class: 'muted', style: { margin: '0 0 6px' } }, 'Cabos que passam perto e não estão ligados:'),
         ...near.map(({ c, d }) => h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '6px', marginBottom: '4px' } },
+          cableIcon(c, 16),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${c.name} · ${c.props.fibras} FO`),
           h('small', { class: 'muted' }, fmtM(d)),
           h('button', { class: 'btn xs primary', onclick: () => { store.checkpoint(); const r = connectCableToBox(c, e); if (r.ok) store.changed(); else store.history.pop(); toast(r.msg, r.ok ? 'info' : 'warn'); } }, 'ligar')))) : null);
   } else if (cables.length) {
     parts.push(h('h4', null, `Cabos conectados (${cables.length})`),
-      ...cables.map((c) => h('button', { class: 'list-item', onclick: () => select_({ type: 'cable', id: c.id }) }, h('span', { class: 'swatch', style: { background: CABLE_TYPES[c.props.tipo]?.color } }), c.name, h('small', null, `${c.props.fibras} FO`))));
+      ...cables.map((c) => h('button', { class: 'list-item', onclick: () => select_({ type: 'cable', id: c.id }) }, cableIcon(c), c.name, h('small', null, `${c.props.fibras} FO`))));
   }
   parts.push(h('h4', null, 'Observações'), bindInput(P, 'obs', { type: 'textarea' }));
   if (P.kml && Object.keys(P.kml).length) parts.push(h('details', null, h('summary', { class: 'muted' }, 'Dados do KML de origem'), h('table', null, h('tbody', null, Object.entries(P.kml).map(([k, v2]) => h('tr', null, h('td', null, k), h('td', null, String(v2))))))));
@@ -1857,7 +1866,7 @@ function toggleOpen(id) {
   renderTab();
 }
 
-function treeRow({ id, depth, label, color, iconName, count, checked, indeterminate, onCheck, folder, children, sel, onClick, onDbl, onCtx }) {
+function treeRow({ id, depth, label, color, iconName, cable, count, checked, indeterminate, onCheck, folder, children, sel, onClick, onDbl, onCtx }) {
   const open = folder && (isOpen(id) || !!treeFilter.trim());
   const cb = h('input', { type: 'checkbox', checked: !!checked, onchange: (e) => onCheck?.(e.target.checked), 'aria-label': `Mostrar ${label}` });
   if (indeterminate) cb.indeterminate = true;
@@ -1865,7 +1874,7 @@ function treeRow({ id, depth, label, color, iconName, count, checked, indetermin
     oncontextmenu: onCtx ? (e) => { e.preventDefault(); onCtx(e); } : null },
   h('button', { class: `caret${folder ? (open ? ' open' : '') : ' none'}`, onclick: () => folder && toggleOpen(id), 'aria-label': open ? 'Recolher' : 'Expandir', tabindex: folder ? 0 : -1 }, icon('chevronRight', 14)),
   cb,
-  color ? h('span', { class: 'swatch', style: { background: color } }) : iconName ? icon(iconName, 16) : null,
+  cable ? cableIcon(cable, 16) : color ? h('span', { class: 'swatch', style: { background: color } }) : iconName ? icon(iconName, 16) : null,
   h('span', { class: 'name', title: label, onclick: onClick || (folder ? () => toggleOpen(id) : null), ondblclick: onDbl }, label),
   count != null ? h('small', null, count) : null);
   return open && children ? [row, ...children()] : [row];
@@ -1900,7 +1909,7 @@ function itemRows(list, depth, groupId, describe) {
   const lim = treeLimit[groupId] || 200;
   const rows = list.slice(0, lim).flatMap((o) => {
     const d = describe(o);
-    return treeRow({ id: o.id, depth, label: d.label, color: d.color, checked: !o.hidden,
+    return treeRow({ id: o.id, depth, label: d.label, color: d.color, cable: d.cable, checked: !o.hidden,
       onCheck: (on) => { o.hidden = !on; store.changed(); },
       sel: state.sel?.id === o.id,
       onClick: () => { select_(d.sel); easeIfOff(d.sel); },
@@ -1936,7 +1945,7 @@ function placesPanel() {
     if (!all.length || (q && !cs.length)) return [];
     return treeRow({ id: `${gid}:c:${t}`, depth, folder: true, label: d.label, color: d.color, count: cs.length,
       checked: !prefs.hiddenCables.includes(t), onCheck: (on) => toggleIn('hiddenCables', t, on),
-      children: () => itemRows(cs, depth + 1, `${gid}:c:${t}`, (c) => ({ label: `${c.name}  ·  ${c.props.fibras} FO  ·  ${fmtM(lineLength(c.coords))}`, sel: { type: 'cable', id: c.id } })) });
+      children: () => itemRows(cs, depth + 1, `${gid}:c:${t}`, (c) => ({ label: `${c.name}  ·  ${c.props.fibras} FO  ·  ${fmtM(lineLength(c.coords))}`, cable: c, sel: { type: 'cable', id: c.id } })) });
   });
   const cablesVisible = Object.keys(CABLE_TYPES).filter((t) => !prefs.hiddenCables.includes(t)).length;
   const multi = p.groups.length > 1;
