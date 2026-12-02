@@ -328,3 +328,34 @@ body.sv-split #panel:not([hidden]) ~ #toolbar { }
 .icon-tile span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
 .icon-del { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(255, 107, 94, .9); color: #fff; cursor: pointer; font-size: 11px; line-height: 1; }
 .modal .icon-grid + h4, .modal h4 { margin: 16px 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--accent); }
+
+/* ---------------- tabela de atributos (rodapé, como no QGIS) ---------------- */
+#attr { position: fixed; z-index: 33; left: var(--rail); right: 0; bottom: 26px; height: 38vh; min-height: 160px; display: flex; flex-direction: column; background: var(--panel); border-top: 2px solid var(--brand-cyan); box-shadow: 0 -8px 24px rgba(4,0,30,.45); resize: vertical; overflow: hidden; }
+#attr[hidden] { display: none; }
+body.table-open #panel, body.table-open #right { bottom: calc(38vh + 36px); }
+body.table-open #controls { bottom: calc(38vh + 40px); }
+.attr-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.attr-head input[type=search] { width: 220px; }
+.attr-body { flex: 1; overflow: auto; }
+.attr-body table { font-size: 12.5px; }
+.attr-body th { position: sticky; top: 0; background: var(--panel-2); cursor: pointer; white-space: nowrap; user-select: none; z-index: 1; }
+.attr-body td { white-space: nowrap; padding: 3px 6px; }
+.attr-body tr:hover td { background: rgba(0, 206, 255, .06); cursor: pointer; }
+.attr-body tr.sel td { background: var(--primary-soft); }
+.attr-body input.cell { width: 100%; min-width: 90px; padding: 3px 6px; border-color: transparent; background: transparent; }
+.attr-body input.cell:focus, .attr-body input.cell:hover { border-color: var(--line); background: var(--bg); }
+.seg2 { display: flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; }
+.seg2 button { border: 0; background: none; padding: 4px 12px; border-radius: 999px; cursor: pointer; color: var(--muted); font-weight: 600; font-size: 12.5px; }
+.seg2 button.active { background: var(--brand-cyan); color: var(--on-primary); }
+/* barra de ocupação das CTOs */
+.occ { height: 4px; border-radius: 2px; background: var(--line); margin-top: 4px; overflow: hidden; }
+.occ i { display: block; height: 100%; }
+
+/* ---------------- impressão: só a imagem do mapa ---------------- */
+#print-area { display: none; }
+@media print {
+  body > *:not(#print-area) { display: none !important; }
+  #print-area { display: block !important; }
+  #print-area img { width: 100%; height: auto; }
+  html, body { background: #fff; overflow: visible; }
+}

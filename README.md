@@ -114,6 +114,16 @@ A pasta `public/modelos/` fica fora do git.
   reserva, cliente, ONU, prédio, torre…) desenhada na cor da PON, os **ícones do IXC** (incluindo os que vêm no KMZ)
   e a opção de **enviar sua própria imagem**. *Usar os ícones que vieram no KMZ* aplica os ícones do IXC por tipo.
   O KMZ exportado leva os ícones junto.
+- **Análises** (barra lateral): **viabilidade** (clique no endereço → CTOs mais próximas com portas livres, distância,
+  drop estimado, PON e sinal; "+ drop" cria o cliente e o drop), **localizar rompimento (OTDR)** (cabo + ponta + distância
+  medida → ponto provável no mapa, somando catenária, excesso da fibra e reservas técnicas) e **ocupação das CTOs**
+  (lotadas, 80%+, vazias; exporta CSV).
+- **Tabela de atributos** (barra lateral → Tabela): elementos e cabos com ordenação, filtro, edição direta e exportação CSV.
+- **Camadas externas WMS/XYZ** (Camadas): planta da prefeitura, IBGE ou qualquer servidor de mapas.
+- **Importar postes/pontos** de CSV (latitude/longitude ou este/norte UTM), GeoJSON ou Shapefile (.zip, reprojeta pelo .prj).
+- **Medir distância ou área**; **coordenadas UTM (SIRGAS 2000)** no rodapé; a busca aceita coordenadas decimais,
+  graus/minutos/segundos e UTM ("23K 354899 7357099").
+- **Exportar imagem do mapa (PNG)** e **imprimir/salvar PDF** com título, data, coordenada, norte, legenda e escala.
 - **Mover itens**: com *Selecionar* (V), arraste qualquer pino, caixa ou poste (os cabos acompanham). Solta uma
   CTO/CEO/reserva em cima de um poste e ela se instala nele. `Esc` durante o arrasto cancela. Também há
   *botão direito → Mover para…*.
